@@ -90,7 +90,7 @@ final class Feedback {
 		);
 		$help     = match ( $field ) {
 			'email', 'aperture_support_email' => __( 'Enter a valid email address without surrounding spaces, up to 254 bytes.', 'aperture-core' ),
-			'client_id' => __( 'Enter a positive client number without spaces or leading zeros.', 'aperture-core' ),
+			'client_id' => __( 'Enter an existing client ID from Clients. Use a positive number without spaces or leading zeros.', 'aperture-core' ),
 			default => __( 'Enter 1 to 191 characters without angle brackets or control characters.', 'aperture-core' ),
 		};
 		status_header( $studio ? 400 : 409 );
