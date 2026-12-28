@@ -52,3 +52,4 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0012](../adr/0012-development-ci.md) | GitHub development checks and [manual builds](../adr/0012-build-addendum.md) |
 | [0013](../adr/0013-studio-patch.md) | Studio corrections and development baseline |
 | [0014](../adr/0014-php-reopen.md) | PHP file identity experiment and outstanding host checks |
+| [0014 kickoff addendum](../adr/0014-kickoff-addendum.md) | v0.3.0 baseline, entry gates and changelog convention |
