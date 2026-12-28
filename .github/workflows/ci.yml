@@ -7,6 +7,11 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      digest:
+        description: SHA-256 of the plugin verified by the development gate
+        value: ${{ jobs.gate.outputs.digest }}
   schedule:
     - cron: '17 11 * * 1'
 
@@ -143,6 +148,8 @@ jobs:
 
   gate:
     name: Development gate
+    outputs:
+      digest: ${{ needs.package.outputs.digest }}
     needs: [source, php, wordpress, experiments, package]
     if: always()
     runs-on: ubuntu-24.04
