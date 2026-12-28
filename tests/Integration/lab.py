@@ -127,6 +127,24 @@ class Site:
             check(actual == set(archive.namelist()) and all((folder / n).read_bytes() == archive.read(n)
                   for n in actual), "Installed files match candidate exactly")
 
+    def baseline_state(self):
+        receipts = self.sql("SELECT id,action,actor_user_id,reason,HEX(request_id),HEX(input_digest) "
+                                     "FROM wp_aperture_audit_events ORDER BY id")
+        options = self.sql("SELECT option_name,option_value FROM wp_options WHERE option_name IN "
+                                    "('aperture_owner_id','aperture_schema_version','aperture_studio') ORDER BY option_name")
+        return receipts, options
+
+    def capture_baseline(self):
+        self.before_upgrade = self.baseline_state()
+        receipts, options = self.before_upgrade
+        check("studio.updated" in receipts and all(key in options for key in
+              ("aperture_owner_id", "aperture_schema_version", "aperture_studio")),
+              "Populated v0.2.3 baseline before replacement")
+
+    def verify_baseline(self):
+        check(self.baseline_state() == self.before_upgrade,
+              "Active upgrade preserves prior receipts, ownership, studio and schema")
+
     def lifecycle(self, owner, staff):
         self.verify()
         marker = "SELECT option_value FROM wp_options WHERE option_name='aperture_schema_version'"
@@ -165,6 +183,13 @@ class Site:
 
     def regressions(self, owner, staff, password):
         self.password = password
+        reasons = self.sql("SELECT action,reason FROM wp_aperture_audit_events ORDER BY id")
+        for action, reason in (("owner.recovered", "owner.confirmed"), ("workspace.denied", "access.denied"),
+                               ("client.created", "change.committed"), ("project.updated", "change.committed"),
+                               ("member.assigned", "assignment.changed"), ("member.removed", "assignment.changed")):
+            check(action + "\t" + reason in reasons.splitlines(), "Audit reason for " + action)
+        check(self.sql("SELECT COUNT(*) FROM wp_aperture_audit_events WHERE action='project.updated'") == "1",
+              "Failed edits produce no success receipts")
         self.measure(owner.request.get(PROJECTS), "single", 3, 2)
         owner.goto(SETTINGS)
         form = owner.locator('form:has(#aperture_studio_name)').evaluate("el => Object.fromEntries(new FormData(el))")
@@ -219,9 +244,30 @@ class Site:
               "Off-page assignments excluded from candidates")
         check(owner.locator('select[name="user_id"] option[value="204"]').count() == 0,
               "Candidate page bounded")
-        owner.goto(PROJECTS + "&aperture_members=2&aperture_candidates=2")
-        check(owner.locator('input[value="member.removed"]').count() == 20 and
-              owner.locator('select[name="user_id"] option[value="204"]').count() == 20, "Second pages remain independent")
+        first = owner.locator(".card").filter(has=owner.get_by_role("heading", name="Page 19", exact=True))
+        second = owner.locator(".card").filter(has=owner.get_by_role("heading", name="Page 18", exact=True))
+        def count(card):
+            return card.locator('input[value="member.removed"]').count()
+        def follow(card, label):
+            with owner.expect_navigation(wait_until="domcontentloaded"):
+                card.get_by_role("link", name=label, exact=True).click()
+        follow(first, "Next members")
+        check(count(first) == 1 and count(second) == 20 and
+              first.locator('input[name="user_id"][value="120"]').count() == 1, "Only selected card advances")
+        follow(second, "Next members")
+        check(count(first) == 1 and count(second) == 1, "Both project page choices persist")
+        follow(first, "Next candidates")
+        check(count(first) == 1 and count(second) == 1 and
+              owner.locator('select[name="user_id"] option[value="204"]').count() == 20,
+              "Shared candidate navigation preserves both member pages")
+        follow(second, "Previous members")
+        check(count(first) == 1 and count(second) == 20 and
+              second.locator('option[value="204"]').count() == 1, "Previous preserves the other lists")
+        self.measure(owner.request.get(owner.url), "mixed-pages", 3, 2)
+        owner.goto(PROJECTS + "&aperture_members=2&aperture_members_99999=2&aperture_members_20=-1")
+        check(count(first) == count(second) == 20 and "99999" not in
+              first.get_by_role("link", name="Next members").get_attribute("href"),
+              "Ignore unscoped and unrelated paging keys")
         self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "
                  "SELECT 20,ID,UTC_TIMESTAMP() FROM wp_users WHERE user_login='assistantuser'")
         self.visibility(owner, staff)
@@ -303,9 +349,16 @@ def main():
     parser.add_argument("wordpress", type=Path)
     parser.add_argument("--latin1", action="store_true", help="Exercise a blank DB_COLLATE")
     parser.add_argument("--mysql", action="store_true")
-    parser.add_argument("--previous", type=Path)
+    versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--previous", type=Path)
+    versions.add_argument("--baseline", type=Path)
     parser.add_argument("--basedir", type=Path, default=Path("/usr"))
     args = parser.parse_args()
+    os.environ.pop("APERTURE_BASELINE_ZIP", None)
+    if args.baseline:
+        if hashlib.sha256(args.baseline.read_bytes()).hexdigest() != "201443f817db9908b3c6b85f55cc3f9774b3462f999814a5aae5a53475a88335":
+            parser.error("Use the unmodified 0.2.3 installable ZIP")
+        os.environ["APERTURE_BASELINE_ZIP"] = str(args.baseline.resolve(strict=True))
     if args.previous:
         if hashlib.sha256(args.previous.read_bytes()).hexdigest() != "3531ceeb4c82638bbdc7317b365b61f02732f3ae8ca1370725910563ac5aa1f2":
             parser.error("Use the unmodified 0.2.2 installable ZIP")
