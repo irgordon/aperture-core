@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import reference
+import tiff
 
 
 def fixture(endian="<", mode="single"):
@@ -40,6 +41,13 @@ def fixture(endian="<", mode="single"):
         data[400:408] = pack(endian + "II", 128, 256)
         directory(128, [(254, 4, 1, 1)] + dims(32, 24))
         directory(256, dims(64, 48))
+    elif mode == "properties":
+        directory(8, fields + [(258, 3, 3, 400), (259, 3, 1, 5),
+                               (262, 3, 1, 2), (277, 3, 1, 3)])
+        # The value slot for an out-of-line SHORT array is a four-byte offset.
+        pos = 8 + 2 + len(fields) * 12 + 8
+        data[pos:pos + 4] = pack(endian + "I", 400)
+        data[400:406] = pack(endian + "HHH", 16, 16, 16)
     elif mode == "cycle":
         directory(8, fields, 8)
     elif mode == "duplicate":
@@ -137,20 +145,56 @@ class ReferenceTests(unittest.TestCase):
         link.symlink_to(self.path)
         fifo = self.root / "pipe.tif"
         os.mkfifo(fifo)
-        for path in (link, fifo, self.root):
+        for path, reason in ((link, "noncanonical_path"), (fifo, "object_type"),
+                             (self.root, "object_type")):
             with self.subTest(path=path.name):
-                with self.assertRaisesRegex(reference.Refused, "^object_type$"):
+                with self.assertRaisesRegex(reference.Refused, "^" + reason + "$"):
                     reference.tiff_observation(path)
 
     def test_scratch_mode_and_no_writes(self):
         before = set(self.root.iterdir())
-        result = reference.scratch_observation(self.root)
+        result = reference.scratch_observation(self.root, os.geteuid())
         self.assertEqual(result["mode"], "0700")
+        self.assertEqual(result["effective_uid"], os.geteuid())
+        self.assertEqual(result["expected_service_uid"], os.geteuid())
+        for wrong in (None, 0, os.geteuid() + 1):
+            with self.assertRaisesRegex(reference.Refused, "^wrong_service_uid$"):
+                reference.scratch_observation(self.root, wrong)
         self.assertEqual(result["safe_create_reopen_delete"], "UNKNOWN")
         self.assertEqual(set(self.root.iterdir()), before)
         self.root.chmod(0o755)
         with self.assertRaisesRegex(reference.Refused, "^unsafe_scratch_mode$"):
-            reference.scratch_observation(self.root)
+            reference.scratch_observation(self.root, os.geteuid())
+
+    def test_canonical_path_spelling_and_ancestor_links(self):
+        target = self.root / "target"
+        target.mkdir(mode=0o700)
+        specimen = target / "specimen.tif"
+        specimen.write_bytes(fixture())
+        link = self.root / "link"
+        link.symlink_to(target, target_is_directory=True)
+        for path in (str(link), str(link) + "/", str(target) + "/",
+                     str(target) + "/.", str(target) + "/../target"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(reference.Refused, "^noncanonical_path$"):
+                    reference.scratch_observation(path, os.geteuid())
+        with self.assertRaisesRegex(reference.Refused, "^noncanonical_path$"):
+            reference.tiff_observation(link / "specimen.tif")
+        self.assertEqual(reference.scratch_observation(target, os.geteuid())["mode"], "0700")
+
+    def test_image_properties(self):
+        # Reuse the existing real synthetic TIFF instead of inventing pixels.
+        data = tiff.generate("single", tiff.CASES["single"])
+        row = self.inspect(data)["directories"][0]
+        self.assertEqual((row["bits_per_sample"], row["compression"],
+                          row["photometric_interpretation"], row["samples_per_pixel"]),
+                         ([8], 1, 1, 1))
+        for endian in ("<", ">"):
+            row = self.inspect(fixture(endian, "properties"))["directories"][0]
+            self.assertEqual((row["bits_per_sample"], row["compression"],
+                              row["photometric_interpretation"], row["samples_per_pixel"]),
+                             ([16, 16, 16], 5, 2, 3))
+        self.assertIsNone(self.inspect(fixture())["directories"][0]["compression"])
 
     def test_changed_object_refusal(self):
         data = fixture()
@@ -176,7 +220,10 @@ class ReferenceTests(unittest.TestCase):
             with self.subTest(operation=operation, outcome=outcome):
                 output = io.StringIO()
                 with redirect_stdout(output):
-                    self.assertEqual(reference.main([operation, str(path)]), outcome)
+                    args = [operation, str(path)]
+                    if operation == "scratch":
+                        args += ["--service-uid", str(os.geteuid())]
+                    self.assertEqual(reference.main(args), outcome)
                 self.assertNotIn(str(self.root), output.getvalue())
                 report = json.loads(output.getvalue())
                 self.assertEqual(report["gate"], "UNKNOWN")
