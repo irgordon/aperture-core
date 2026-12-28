@@ -4,4 +4,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /lab
 USER 65534:65534
-CMD ["sh", "-c", "python3 -B -m unittest -v test_reference && python3 -B run.py"]
+CMD ["sh", "-c", "python3 -B -m unittest -v test_reference && python3 -B run.py && python3 -B reference_decoder.py --self-test"]
