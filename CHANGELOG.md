@@ -1,5 +1,9 @@
 # Changelog
 
+## Development builds · December 28, 2026
+
+- Added [manual, verified plugin downloads](docs/adr/0012-build-addendum.md) for development.
+
 ## GitHub development · December 27, 2026
 
 - Added [automated checks and build evidence](docs/adr/0012-development-ci.md). The installable plugin is unchanged.
