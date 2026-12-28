@@ -92,6 +92,13 @@ final readonly class Audit {
 	 * @throws RuntimeException Missing receipt.
 	 */
 	public function append( int $subject, int $project = 0, int $version = 0 ): array {
+		$reason = match ( $this->action ) {
+			'studio.denied', 'workspace.denied' => 'access.denied',
+			'owner.claimed', 'owner.recovered' => 'owner.confirmed',
+			'studio.updated', 'client.created', 'client.updated', 'project.created', 'project.updated' => 'change.committed',
+			'member.assigned', 'member.removed' => 'assignment.changed',
+			default => throw new RuntimeException( 'audit' ),
+		};
 		$written = $this->db->run(
 			'INSERT INTO %i (project_id,actor_user_id,action,subject_id,reason,request_id,input_digest,result_version,created_at)
 			 VALUES (NULLIF(%d,0),%d,%s,%d,%s,UNHEX(%s),UNHEX(%s),NULLIF(%d,0),UTC_TIMESTAMP())',
@@ -100,7 +107,7 @@ final readonly class Audit {
 			$this->actor,
 			$this->action,
 			$subject,
-			str_ends_with( $this->action, '.denied' ) ? 'access.denied' : 'owner.confirmed',
+			$reason,
 			$this->request,
 			$this->digest,
 			$version
