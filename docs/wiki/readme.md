@@ -2,7 +2,7 @@
 
 ## For photographers
 
-[Set up a test studio](STUDIO-GUIDE.md) with **Aperture Core 0.2.3**. Use sample information only.
+[Set up a test studio](STUDIO-GUIDE.md) with **Aperture Core 0.2.4**. Use sample information only.
 
 | I want to understand | Start here |
 | --- | --- |
@@ -15,20 +15,20 @@
 
 ## For maintainers
 
-See the [current build and verification record](../adr/0010-verification-addendum.md).
+See the [current build and verification record](../adr/0013-studio-patch.md).
 
 | Task | Reference |
 | --- | --- |
 | Review security before 0.3.0 | [Assessment and priorities](../adr/0009-assessment-addendum.md), [20 invariants](../governance/SECURITY.md#mandatory-security-invariants) and [release gates](../engineering/SECURITY-GATES.md) |
 | Start a change | [Contributor instructions](../governance/AGENTS.md), [coding style](../engineering/CODING_STYLE.md) and [PHP rules](../engineering/phpcs.xml) |
 | Find a variable, function, class or stored name | [PHP reference](SYMBOLS.md) |
-| Check this build | [Test summaries](UNIT-TESTS.md) and [verification results](../adr/evidence/v0.2.3.json) |
+| Check this build | [Test summaries](UNIT-TESTS.md) and [verification results](../adr/evidence/v0.2.4.json) |
 | Review the approved upload design | [Upload workflow](UPLOADS.md) and [ADR 0006](../adr/0006-private-uploads.md) |
 | Trace how requests and records fit together | [Architecture](../architecture/ARCHITECTURE.md) and [implementation guide](../engineering/IMPLEMENTATION.md) |
 
 ### Check the build
 
-[Build and test instructions](../adr/0010-verification-addendum.md#repeat-the-checks) · [Review requirements](../engineering/SECURITY-GATES.md)
+[Build and test instructions](../adr/0013-studio-patch.md#verification) · [Review requirements](../engineering/SECURITY-GATES.md)
 
 ## Decision records
 
@@ -48,5 +48,7 @@ See the [current build and verification record](../adr/0010-verification-addendu
 | [Release addendum](../adr/0009-release-addendum.md) | Release rules, compatibility and verification evidence |
 | [0010](../adr/0010-stabilization.md) | Engineering stabilization and [verification](../adr/0010-verification-addendum.md) |
 | [0011](../adr/0011-upload-prerequisites.md) | Upload prerequisites and [results](../adr/0011-verification-addendum.md) |
-| [Baseline decision](../adr/0010-baseline-addendum.md) | Development starting point for 0.3.0 |
-| [0012](../adr/0012-development-ci.md) | GitHub development checks |
+| [Previous baseline](../adr/0010-baseline-addendum.md) | Development starting point for 0.3.0 |
+| [0012](../adr/0012-development-ci.md) | GitHub development checks and [manual builds](../adr/0012-build-addendum.md) |
+| [0013](../adr/0013-studio-patch.md) | Studio corrections and development baseline |
+| [0014](../adr/0014-php-reopen.md) | PHP file identity experiment and outstanding host checks |

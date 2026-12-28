@@ -94,6 +94,10 @@ final readonly class Records {
 			return '';
 		}
 		$rows = $this->db->rows( 'SELECT version FROM %i WHERE id = %d FOR UPDATE', $this->db->prefix . $table, $id );
+		if ( ! $rows && 'clients' === $table ) {
+			$invalid = new FieldError( 'client_id' );
+			throw $invalid;
+		}
 		if ( ! $rows ) {
 			throw new RuntimeException( 'missing' );
 		}

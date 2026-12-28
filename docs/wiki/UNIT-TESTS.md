@@ -1,8 +1,10 @@
 # Unit test summaries
 
-See the [current test record and instructions](../adr/0010-verification-addendum.md).
+See the [current test record and instructions](../adr/0013-studio-patch.md#verification).
 
 See the separate [upload experiment results](../adr/0011-verification-addendum.md).
+
+The browser suite checks missing client references, independent project navigation, reason codes, active replacement and restoration. See the [PHP reopen experiment](../adr/0014-php-reopen.md) for its separate limits.
 
 ## Security hardening
 

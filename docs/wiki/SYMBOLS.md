@@ -138,7 +138,7 @@ The table names combine the site prefix and `aperture_` with `clients`, `project
 | `Records::__construct()`, `save()`, `apply()` | Bind `$db`. Authorize `$actor` for `$change`. Use `$audit` to return a stored `$receipt` or save a new `$result`. Roll back on `$failure`. |
 | `parent_version()`, `write()` | Lock `$id` in its `$table` and read the version from `$rows`. Update `$clients`, `$projects` or `$members` using `$client`, `$project`, `$user` and the next `$version`. |
 | `Audit::denied()` | Bind `studio.denied` or `workspace.denied` to the authenticated actor and UTC minute. Use `access.denied` for the reason. No event before ownership is established. |
-| `Audit::__construct()`, `receipt()`, `append()` | Match the request by actor, action and `$digest`. Record the affected `$subject` and require one event `$written`. |
+| `Audit::__construct()`, `receipt()`, `append()` | Match the request by actor, action and `$digest`. Choose a fixed reason for the action and reject unknown actions. Record the affected `$subject` and require one event `$written`. |
 
 ### Workspace
 
@@ -148,7 +148,8 @@ The table names combine the site prefix and `aperture_` with `clients`, `project
 | `form()`, `submit()` | Open a nonce-protected form for `$operation` with hidden `$fields` and a submit `$label`. |
 | `clients()`, `client_form()` | Render `$clients` and the current `$client` or an empty form. |
 | `render()`, `edit()` | Select `$projects` for the `$owner` or the signed-in helper. Draft controls use the selected `$project`. |
-| `batch()`, `batch_links()` | Use `$key` to read `aperture_members` or `aperture_candidates`. Render navigation from `$batch` and the extra row flag `$more`. |
+| `batch()`, `batch_links()` | Read `aperture_members_<project ID>` independently and share `aperture_candidates`. Keep only visible page keys in `$navigation`. Render navigation from `$batch` and the extra row flag `$more`. |
+| `Memberships::read()` | Bind offsets from `$pages` by visible project ID. Exclude assigned candidates even when their membership is off the current page. |
 | `staff()` | [Membership lists](../adr/0010-stabilization.md#reference) |
 | `history()`, `recovery()` | Render each `$event` from `$events` or confirm the original owner's recovery. |
 | `page()`, `pages()` | Calculate the page `$offset` using `PAGE_SIZE`. Use `$count`, the `HOME` path and a menu `$suffix` for the next or previous `$url`. |

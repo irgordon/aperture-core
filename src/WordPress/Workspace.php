@@ -158,11 +158,11 @@ final class Workspace {
 	 * @param Access $access Current account.
 	 */
 	public static function render( Access $access ): void {
-		$db       = new Database();
-		$page     = self::page();
-		$offset   = ( $page - 1 ) * self::PAGE_SIZE;
-		$owner    = $access->can_manage_projects();
-		$projects = $owner
+		$db         = new Database();
+		$page       = self::page();
+		$offset     = ( $page - 1 ) * self::PAGE_SIZE;
+		$owner      = $access->can_manage_projects();
+		$projects   = $owner
 			? $db->rows(
 				'SELECT p.id,p.title,p.client_id,p.version,c.name FROM %i p JOIN %i c ON c.id=p.client_id ORDER BY p.id DESC LIMIT %d OFFSET %d',
 				$db->prefix . 'projects',
@@ -178,9 +178,24 @@ final class Workspace {
 				self::PAGE_SIZE + 1,
 				$offset
 			);
-		$visible  = array_slice( $projects, 0, self::PAGE_SIZE );
-		$staff    = $visible && $owner && $access->can_manage_settings() ? self::staff() : null;
-		$groups   = $staff ? Memberships::read( $db, array_column( $visible, 'id' ), array_keys( $staff[0] ), self::batch( 'aperture_members' ) ) : array();
+		$visible    = array_slice( $projects, 0, self::PAGE_SIZE );
+		$staff      = $visible && $owner && $access->can_manage_settings() ? self::staff() : null;
+		$pages      = array();
+		$navigation = array(
+			'paged'               => $page,
+			'aperture_candidates' => self::batch( 'aperture_candidates' ),
+		);
+		if ( $staff ) {
+			foreach ( $visible as $row ) {
+				$key                       = 'aperture_members_' . $row['id'];
+				$number                    = self::batch( $key );
+				$pages[ (int) $row['id'] ] = $number;
+				if ( $number > 1 ) {
+					$navigation[ $key ] = $number;
+				}
+			}
+		}
+		$groups = $staff ? Memberships::read( $db, $pages, array_keys( $staff[0] ) ) : array();
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Projects', 'aperture-core' ); ?></h1>
@@ -199,7 +214,7 @@ final class Workspace {
 					<h2><?php echo esc_html( $project['title'] ); ?></h2>
 					<p><?php echo esc_html( '#' . $project['id'] . ' · ' . __( 'Draft', 'aperture-core' ) ); ?></p>
 					<?php if ( $owner ) : ?>
-						<?php self::edit( $project, $staff, $groups[ (int) $project['id'] ] ?? null ); ?>
+						<?php self::edit( $project, $staff, $groups[ (int) $project['id'] ] ?? null, $navigation ); ?>
 					<?php endif; ?>
 				</div>
 			<?php endforeach; ?>
@@ -240,8 +255,9 @@ final class Workspace {
 	 * @param array<string,string>                                                    $project Draft.
 	 * @param array{array<int,string>,bool}|null                                      $staff Available staff.
 	 * @param array{members:list<array<string,string>>,assigned:array<int,true>}|null $group Project membership.
+	 * @param array<string,int>                                                       $navigation List pages.
 	 */
-	private static function edit( array $project, ?array $staff, ?array $group ): void {
+	private static function edit( array $project, ?array $staff, ?array $group, array $navigation ): void {
 		$fields = array(
 			'project_id' => $project['id'],
 			'version'    => $project['version'],
@@ -266,7 +282,8 @@ final class Workspace {
 		list( $candidates, $more ) = $staff;
 		$candidates                = array_diff_key( $candidates, $group['assigned'] );
 		$members                   = $group['members'];
-		$batch                     = self::batch( 'aperture_members' );
+		$key                       = 'aperture_members_' . $project['id'];
+		$batch                     = $navigation[ $key ] ?? 1;
 		?>
 		<h3><?php esc_html_e( 'Studio staff', 'aperture-core' ); ?></h3>
 		<?php
@@ -276,10 +293,10 @@ final class Workspace {
 			echo '<p>' . esc_html( $label ) . '</p>';
 			self::submit( __( 'Remove assignment', 'aperture-core' ) . ' · ' . $label . ' · #' . $project['id'] );
 		}
-		self::batch_links( 'aperture_members', $batch, count( $members ) > self::PAGE_SIZE );
-		self::batch_links( 'aperture_candidates', self::batch( 'aperture_candidates' ), $more );
+		self::batch_links( $key, $batch, count( $members ) > self::PAGE_SIZE, $navigation );
+		self::batch_links( 'aperture_candidates', $navigation['aperture_candidates'], $more, $navigation );
 		if ( ! $candidates ) {
-			if ( ! $members && 1 === $batch && ! $more && 1 === self::batch( 'aperture_candidates' ) ) {
+			if ( ! $members && 1 === $batch && ! $more && 1 === $navigation['aperture_candidates'] ) {
 				esc_html_e( 'Working solo. Add a Studio Staff account in Users to assign a helper.', 'aperture-core' );
 			}
 			return;
@@ -310,17 +327,19 @@ final class Workspace {
 	/**
 	 * Navigate the owner’s member and candidate pages.
 	 *
-	 * @param string $key List parameter.
-	 * @param int    $batch Current page.
-	 * @param bool   $more Another page exists.
+	 * @param string            $key List parameter.
+	 * @param int               $batch Current page.
+	 * @param bool              $more Another page exists.
+	 * @param array<string,int> $navigation Bounded page numbers.
 	 */
-	private static function batch_links( string $key, int $batch, bool $more ): void {
-		$members = 'aperture_members' === $key;
-		$url     = admin_url( self::HOME . '&paged=' . self::page() . '&' . $key . '=' );
+	private static function batch_links( string $key, int $batch, bool $more, array $navigation ): void {
+		$members = 'aperture_candidates' !== $key;
+		unset( $navigation[ $key ] );
+		$url = add_query_arg( $navigation, admin_url( self::HOME ) ) . '&' . $key . '=';
 		if ( $batch > 1 ) {
 			echo '<a class="button" href="' . esc_url( $url . ( $batch - 1 ) ) . '">' . esc_html( $members ? __( 'Previous members', 'aperture-core' ) : __( 'Previous candidates', 'aperture-core' ) ) . '</a> ';
 		}
-		if ( $more ) {
+		if ( $more && $batch < 1000000 ) {
 			echo '<a class="button" href="' . esc_url( $url . ( $batch + 1 ) ) . '">' . esc_html( $members ? __( 'Next members', 'aperture-core' ) : __( 'Next candidates', 'aperture-core' ) ) . '</a>';
 		}
 	}

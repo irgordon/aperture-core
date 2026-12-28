@@ -5,7 +5,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-PACKAGE = Path(__file__).resolve().parents[2] / "dist" / "aperture-core-0.2.3.zip"
+PACKAGE = Path(__file__).resolve().parents[2] / "dist" / "aperture-core-0.2.4.zip"
 PROJECTS = "/wp-admin/admin.php?page=aperture-core"
 HEALTH = PROJECTS + "-health"
 SETTINGS = PROJECTS + "-settings"
@@ -38,6 +38,7 @@ def run(browser, base, shots=None, lab=None):
     password = secrets.token_urlsafe(26)
     edit_role = os.getenv("APERTURE_TEST_ROLE") == "1"
     previous = os.getenv("APERTURE_PREVIOUS_ZIP")
+    baseline = os.getenv("APERTURE_BASELINE_ZIP")
     def local_page():
         page = browser.new_page(base_url=base)
         page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
@@ -161,7 +162,7 @@ def run(browser, base, shots=None, lab=None):
 
     login(owner, "photographer", password)
     owner.goto("/wp-admin/plugin-install.php?tab=upload")
-    owner.locator("#pluginzip").set_input_files(previous or PACKAGE)
+    owner.locator("#pluginzip").set_input_files(previous or baseline or PACKAGE)
     owner.locator("#install-plugin-submit").click()
     owner.goto("/wp-admin/plugins.php")
     check(owner.locator("#activate-aperture-core").count() == 1, "Built ZIP uploaded")
@@ -216,14 +217,18 @@ def run(browser, base, shots=None, lab=None):
     screenshot("health")
     plugin_action("deactivate")
     plugin_action("activate")
-    if previous:
+    if previous or baseline:
+        if baseline and lab:
+            lab.capture_baseline()
         owner.goto("/wp-admin/plugin-install.php?tab=upload")
         owner.locator("#pluginzip").set_input_files(PACKAGE)
         owner.locator("#install-plugin-submit").click()
         owner.locator(".update-from-upload-overwrite").click()
         owner.goto("/wp-admin/plugins.php")
         row = owner.locator('tr[data-slug="aperture-core"]').first
-        check("0.2.3" in row.inner_text() and row.locator(".deactivate").count() == 1, "WordPress replaced the active version")
+        check("0.2.4" in row.inner_text() and row.locator(".deactivate").count() == 1, "WordPress replaced the active version")
+    if baseline and lab:
+        lab.verify_baseline()
     if lab:
         lab.lifecycle(owner, staff)
     if edit_role:
@@ -277,12 +282,34 @@ def run(browser, base, shots=None, lab=None):
     draft = form("project.created")
     draft.locator("button").wait_for()
     check("Studio change recorded." in owner.locator("#wpbody-content").inner_text(), "Keyboard correction saved")
+    hidden = owner.request.post(POST, form={**payload("project.created"), "title": "Bad client", "client_id": "999999"})
+    check(hidden.status == 409 and "form reference is invalid" in hidden.text() and
+          "Save corrections" not in hidden.text(), "A missing hidden client requires a new selection")
     draft.locator('[name="title"]').fill("Winter portraits")
     draft.locator('button').click()
     owner.get_by_role("heading", name="Winter portraits", exact=True).wait_for()
     check("Winter portraits" in owner.locator("body").inner_text(), "Draft created")
     staff.goto(PROJECTS)
     check("Winter portraits" not in staff.locator("body").inner_text(), "Unassigned draft hidden")
+    edit = payload("project.updated")
+    for bad_id in ("01", "-1", " 1", "1e0", "999999"):
+        bad = owner.request.post(POST, form={**edit, "client_id": bad_id})
+        check(bad.status == 409 and "existing client ID" in bad.text() and
+              "aria-invalid" in bad.text(), "Refuse invalid or missing client and identify the field")
+    owner.get_by_text("Edit draft", exact=True).click()
+    form("project.updated").locator('[name="client_id"]').fill("999999")
+    form("project.updated").locator("button").click()
+    owner.locator('[name="client_id"][aria-invalid="true"]').wait_for()
+    corrected = payload("project.updated")
+    check(all(corrected[key] == edit[key] for key in ("version", "request_id", "project_id", "title")) and
+          "existing client ID" in error.inner_text(), "Client correction retains the original edit")
+    owner.locator('[name="client_id"]').fill(edit["client_id"])
+    owner.get_by_role("button", name="Save corrections").click()
+    owner.get_by_role("heading", name="Winter portraits", exact=True).wait_for()
+    check(int(payload("project.updated")["version"]) == int(edit["version"]) + 1,
+          "Only the corrected draft advances the version")
+    stale = owner.request.post(POST, form={**edit, "request_id": secrets.token_hex(16)})
+    check(stale.status == 409 and "out of date" in stale.text(), "Stale project remains a conflict")
     assign = form("member.assigned")
     assign.locator("select").select_option(index=1)
     assignment = payload("member.assigned")

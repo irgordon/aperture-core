@@ -12,19 +12,18 @@ final class Memberships {
 	/**
 	 * Fetch members and exclude candidates assigned on any page.
 	 *
-	 * @param Database          $db Studio connection.
-	 * @param array<int,string> $projects Visible project IDs.
-	 * @param array<int,int>    $candidates Candidate user IDs.
-	 * @param int               $page Membership page.
+	 * @param Database       $db Studio connection.
+	 * @param array<int,int> $pages Member page by visible project ID.
+	 * @param array<int,int> $candidates Candidate user IDs.
 	 * @throws \RuntimeException Invalid membership batch.
 	 * @return array<int,array{members:list<array<string,string>>,assigned:array<int,true>}>
 	 */
-	public static function read( Database $db, array $projects, array $candidates, int $page ): array {
+	public static function read( Database $db, array $pages, array $candidates ): array {
 		global $wpdb;
-		if ( ! $wpdb instanceof \wpdb || count( $projects ) > Workspace::PAGE_SIZE || count( $candidates ) > 100 || $page < 1 || $page > 1000000 ) {
+		if ( ! $wpdb instanceof \wpdb || count( $pages ) > Workspace::PAGE_SIZE || count( $candidates ) > 100 ) {
 			throw new \RuntimeException( 'membership' );
 		}
-		if ( ! $projects ) {
+		if ( ! $pages ) {
 			return array();
 		}
 		$table  = $db->prefix . 'project_members';
@@ -32,7 +31,10 @@ final class Memberships {
 		$groups = array();
 		$args   = array();
 		$parts  = array();
-		foreach ( $projects as $id ) {
+		foreach ( $pages as $id => $page ) {
+			if ( $id < 1 || $page < 1 || $page > 1000000 ) {
+				throw new \RuntimeException( 'membership' );
+			}
 			$groups[ (int) $id ] = array(
 				'members'  => array(),
 				'assigned' => array(),
@@ -55,6 +57,7 @@ final class Memberships {
 		if ( ! $candidates ) {
 			return $groups;
 		}
+		$projects = array_keys( $pages );
 		$ids      = implode( ',', array_fill( 0, count( $projects ), '%d' ) );
 		$users    = implode( ',', array_fill( 0, count( $candidates ), '%d' ) );
 		$assigned = $db->rows(

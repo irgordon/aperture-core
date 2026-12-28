@@ -14,10 +14,11 @@ candidate, = dist.glob("aperture-core-*.zip")
 subprocess.run([sys.executable, "scripts/check-security.py", str(candidate)], cwd=root, check=True)
 data = candidate.read_bytes()
 digest = sha256(data).hexdigest()
-if candidate.name == "aperture-core-0.2.3.zip":
-    baseline = json.loads((root / "docs/adr/evidence/v0.2.3.json").read_text())
+if candidate.name in ("aperture-core-0.2.3.zip", "aperture-core-0.2.4.zip"):
+    version = candidate.stem.removeprefix("aperture-core-")
+    baseline = json.loads((root / f"docs/adr/evidence/v{version}.json").read_text())
     if baseline["sha256"][candidate.name] != digest:
-        raise SystemExit("The adopted 0.2.3 bytes changed without a version change")
+        raise SystemExit("The adopted plugin bytes changed without a version change")
 manifest = json.loads(candidate.with_suffix(".inventory.json").read_text())
 checksum = candidate.with_suffix(".zip.sha256").read_text()
 if manifest["sha256"] != digest or checksum != f"{digest}  {candidate.name}\n":

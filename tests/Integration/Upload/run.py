@@ -47,17 +47,21 @@ def main():
             storage_checks = storage.exercise(base, anchor)
         finally:
             os.close(anchor)
+        result = subprocess.run(["php", str(HERE / "reopen.php")], check=True, timeout=5, capture_output=True)
+        if result.stderr or not result.stdout.startswith(b"PASS PHP reopen"):
+            raise ValueError("PHP reopen probe incomplete")
         invalid = invalid_layouts()
         observed = tiff.exercise(decoder)
         filesystem = subprocess.check_output(
             ["findmnt", "-n", "-o", "FSTYPE", "-T", workspace], text=True, timeout=3).strip()
-    files = ("run.py", "storage.py", "stream.php", "policy.xml", "tiff.py", "decoder.php")
+    files = ("run.py", "storage.py", "stream.php", "reopen.php", "policy.xml", "tiff.py", "decoder.php")
     print(json.dumps({
         "scope": "synthetic CLI experiments only",
         "platform": [platform.system(), platform.release(), platform.machine(), filesystem],
         "python": platform.python_version(),
         "inputs": {name: sha256((HERE / name).read_bytes()).hexdigest() for name in files},
         "storage": storage_checks,
+        "php_reopen": result.stdout.decode().strip(),
         "invalid_layouts": invalid,
         "tiff": observed,
         "intended_host": "UNKNOWN",
