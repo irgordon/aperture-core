@@ -91,7 +91,7 @@ The filename exemptions apply to PSR-4 paths only. Preserve WordPress identifier
 | `retry()`, `failure()` | Handle `admin_post_aperture_retry`. Translate a failure `$code` into a safe `$message`. Name `$missing` grants on the `$role` when applicable. |
 | `register()` | On `admin_menu`, use `$access` and `$setup` to choose the menu `$capability` and whether to show Health. |
 | `projects()` | Recheck `$access` and display the initial form or the appropriate workspace. |
-| `clients()`, `settings()`, `history()`, `screen()` (private) | Dispatch the existing authorized renderers through `$render`. A caught runtime exception produces an escaped pause message with HTTP 503. |
+| `clients()`, `settings()`, `history()`, `screen()` (private) | Dispatch the existing authorized renderers through `$render`. A caught runtime exception sets HTTP 503 when headers remain writable and displays an escaped pause message. |
 | `setup_form()` (private) | Show the signed-in account and post the `aperture_designate_owner` action with its nonce. |
 | `health()` | `Admin::start()` retains the character set from the verified studio session in `self::$charset`. Only the owner sees the `latin1` warning. Read `$staff` and its permission comparison `$roles`. Populate `$rows` for each `$extension` and escape each `$name` and `$value` for display. |
 
