@@ -1,0 +1,52 @@
+# Aperture Core wiki
+
+## For photographers
+
+[Set up a test studio](STUDIO-GUIDE.md) with **Aperture Core 0.2.3**. Use sample information only.
+
+| I want to understand | Start here |
+| --- | --- |
+| Save the studio name and support email | [Studio setup](STUDIO-GUIDE.md#set-up-your-studio) |
+| Who can see studio information | [Access and security](../governance/SECURITY.md) |
+| What a full client job involves | [Studio workflows and acceptance criteria](../product/PRD.md) |
+| What each version covers | [Changelog](../../CHANGELOG.md) and [roadmap](../product/ROADMAP.md) |
+| Who approves changes and releases | [Governance](../governance/GOVERNANCE.md) |
+| How this source is licensed | [BSD 3-Clause](../../LICENSE) |
+
+## For maintainers
+
+See the [current build and verification record](../adr/0010-verification-addendum.md).
+
+| Task | Reference |
+| --- | --- |
+| Review security before 0.3.0 | [Assessment and priorities](../adr/0009-assessment-addendum.md), [20 invariants](../governance/SECURITY.md#mandatory-security-invariants) and [release gates](../engineering/SECURITY-GATES.md) |
+| Start a change | [Contributor instructions](../governance/AGENTS.md), [coding style](../engineering/CODING_STYLE.md) and [PHP rules](../engineering/phpcs.xml) |
+| Find a variable, function, class or stored name | [PHP reference](SYMBOLS.md) |
+| Check this build | [Test summaries](UNIT-TESTS.md) and [verification results](../adr/evidence/v0.2.3.json) |
+| Review the approved upload design | [Upload workflow](UPLOADS.md) and [ADR 0006](../adr/0006-private-uploads.md) |
+| Trace how requests and records fit together | [Architecture](../architecture/ARCHITECTURE.md) and [implementation guide](../engineering/IMPLEMENTATION.md) |
+
+### Check the build
+
+[Build and test instructions](../adr/0010-verification-addendum.md#repeat-the-checks) · [Review requirements](../engineering/SECURITY-GATES.md)
+
+## Decision records
+
+| Record | Subject |
+| --- | --- |
+| [0001](../adr/0001-single-studio.md) | One photographer, one WordPress site and optional staff |
+| [0002](../adr/0002-foundation.md) | Compatibility, initial owner selection and access checks |
+| [0003](../adr/0003-staff-role.md) | Preserve staff role edits and report differences |
+| [0004](../adr/0004-schema.md) | Schema 1, owner recovery and historical acceptance |
+| [0004 addendum](../adr/0004-encoding-addendum.md) | Database encoding and activation checks |
+| [0005](../adr/0005-source-and-documentation.md) | Source licensing and where to maintain explanations and evidence |
+| [0006](../adr/0006-private-uploads.md) | Private uploads and validation for 0.3.0, design approval only |
+| [0007](../adr/0007-wordpress-minimum.md) | WordPress 7.2 minimum for 0.2.1 |
+| [0008](../adr/0008-studio-onboarding.md) | Owner onboarding and Studio Settings |
+| [0009](../adr/0009-security-hardening.md) | Structured input, settings receipts, access denials and bounded staff pages |
+| [Assessment](../adr/0009-assessment-addendum.md) | Baseline review and control gaps |
+| [Release addendum](../adr/0009-release-addendum.md) | Release rules, compatibility and verification evidence |
+| [0010](../adr/0010-stabilization.md) | Engineering stabilization and [verification](../adr/0010-verification-addendum.md) |
+| [0011](../adr/0011-upload-prerequisites.md) | Upload prerequisites and [results](../adr/0011-verification-addendum.md) |
+| [Baseline decision](../adr/0010-baseline-addendum.md) | Development starting point for 0.3.0 |
+| [0012](../adr/0012-development-ci.md) | GitHub development checks |
