@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4 · December 28, 2026
+
+- Fixed client ID feedback and independent member paging. Corrected audit reasons and clarified test-only use. [Development baseline](docs/adr/0013-studio-patch.md) · [PHP storage experiment](docs/adr/0014-php-reopen.md)
+
 ## Development builds · December 28, 2026
 
 - Added [manual, verified plugin downloads](docs/adr/0012-build-addendum.md) for development.
