@@ -4,7 +4,7 @@ See the [current test record and instructions](../adr/0013-studio-patch.md#verif
 
 See the separate [upload experiment results](../adr/0011-verification-addendum.md). The [reference evidence addendum](../adr/0014-reference-evidence-addendum.md) describes the canonical-path and service-UID checks and the isolated reference decoder. Its self-test reuses the existing single and multipage generated fixtures; it does not verify real exports or the intended host.
 
-The browser suite checks missing client references, independent project navigation, reason codes, active replacement and restoration. See the [PHP reopen experiment](../adr/0014-php-reopen.md) for its separate limits.
+The browser suite checks missing client references, independent project navigation, reason codes, active replacement and restoration. The existing disposable-site regression run also simulates a failed read on Clients, Studio Settings and Activity, requiring a safe 503 response without database details. See the [PHP reopen experiment](../adr/0014-php-reopen.md) for its separate limits.
 
 ## Security hardening
 
