@@ -46,7 +46,7 @@ def run(browser, base, shots=None, lab=None):
         page.locator("#user_login").fill(username)
         page.locator("#user_pass").fill(password)
         page.locator("#wp-submit").click()
-        page.goto("/wp-admin/")
+        page.locator("#wpadminbar, #login_error").first.wait_for(state="attached")
         check(page.locator("#wpadminbar").count() == 1, "Login " + username)
 
     def user(username, role):

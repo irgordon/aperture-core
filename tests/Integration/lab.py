@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -113,7 +114,7 @@ class Site:
         def ready():
             with socket.create_connection(address, timeout=.3):
                 return True
-        args = ["php", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
+        args = ["php", "-d", "sendmail_path=/bin/true", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
                 "-d", "display_errors=0", "-S", address[0] + ":" + str(address[1]), "-t", str(self.root)]
         with background(args, self.tmp / "php.log") as server:
             wait_ready(server, ready)
@@ -286,6 +287,22 @@ class Site:
             self.measure(owner.request.get(PROJECTS), "reference-twenty", 3, 40)
 
 
+def verify_php_log(path):
+    """Report only diagnostic type, function and source basename from the disposable site."""
+    seen = set()
+    for line in path.read_text(errors="replace").splitlines():
+        level = re.search(r"PHP (Fatal|Warning|Parse|Deprecated)", line)
+        if not level:
+            continue
+        source = re.search(r"/([A-Za-z0-9_.-]+[.]php) on line ([0-9]+)", line)
+        function = re.search(r":  ?([A-Za-z_][A-Za-z0-9_]+)\(\)", line)
+        location = ":".join(source.groups()) if source else "startup or unknown"
+        seen.add((level[1], function[1] if function else "unknown", location))
+    for category in sorted(seen)[:10]:
+        print("PHP diagnostic:", *category, flush=True)
+    check(not seen, "No PHP runtime diagnostics")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("wordpress", type=Path)
@@ -328,8 +345,7 @@ def main():
                 site.restore(browser)
             finally:
                 browser.close()
-        warnings = ("PHP Fatal", "PHP Warning", "PHP Parse", "PHP Deprecated")
-        check(not any(m in (site.tmp / "php.log").read_text() for m in warnings), "No PHP runtime diagnostics")
+        verify_php_log(site.tmp / "php.log")
 
 
 if __name__ == "__main__":
