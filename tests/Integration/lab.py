@@ -1,0 +1,347 @@
+"""Run only on disposable loopback WordPress sites using a new MySQL or MariaDB instance."""
+from contextlib import contextmanager
+import argparse
+import hashlib
+import os
+import re
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess as sp
+import tempfile
+import time
+from zipfile import ZipFile
+
+from playwright.sync_api import sync_playwright
+from studio import PACKAGE, PROJECTS, SETTINGS, POST, check, login, run
+
+HERE = Path(__file__).resolve().parent
+
+
+def execute(*args, **kw):
+    return sp.run(args, check=True, stdout=sp.PIPE, **kw).stdout.decode().strip()
+
+
+@contextmanager
+def background(args, log):
+    with log.open("ab") as stream:
+        job = sp.Popen(args, stdout=stream, stderr=stream)
+        try:
+            yield job
+        finally:
+            job.terminate()
+            job.wait(timeout=30)
+
+
+def wait_ready(job, probe):
+    for _ in range(200):
+        if job.poll() is not None:
+            raise RuntimeError("Service exited during startup. Check local database and PHP prerequisites.")
+        try:
+            if probe():
+                return
+        except (OSError, sp.CalledProcessError):
+            pass
+        time.sleep(0.1)
+    raise RuntimeError("Service startup timed out")
+
+
+def available_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Site:
+    def __init__(self, tmp, package, mysql, latin1):
+        self.latin1 = latin1
+        self.cli = "mysql" if mysql else "mariadb"
+        self.dumper = "mysqldump" if mysql else "mariadb-dump"
+        self.tmp = tmp
+        self.root = tmp / "wordpress"
+        self.db_port = available_port()
+        pwd = secrets.token_hex(24)
+        self.init = tmp / "init.sql"
+        self.init.write_text(f"CREATE USER 'lab'@'127.0.0.1' IDENTIFIED BY '{pwd}';\n"
+                             "GRANT ALL ON *.* TO 'lab'@'127.0.0.1' WITH GRANT OPTION;\n")
+        client = tmp / "client.cnf"
+        client.write_text(f"[client]\nuser=lab\npassword={pwd}\n")
+        self.client = ["--defaults-file=" + str(client), "--protocol=tcp", "-h127.0.0.1", "-P" + str(self.db_port)]
+        self.port = available_port()
+        while self.db_port == self.port:
+            self.port = available_port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.package = package
+        self.db = "studio"
+        self.key = secrets.token_hex(24)
+
+    def sql(self, statement, db=True):
+        return execute(self.cli, *self.client, "-BN", *([self.db] if db else []), input=statement.encode())
+
+    def install(self, wordpress):
+        with ZipFile(wordpress) as archive:
+            if any(not n.startswith("wordpress/") or ".." in Path(n).parts for n in archive.namelist()):
+                raise ValueError("Use the official WordPress ZIP")
+            archive.extractall(self.tmp)
+        self.sql("CREATE DATABASE studio CHARACTER SET utf8mb4", False)
+        self.sql(f"CREATE USER 'fixture'@'127.0.0.1' IDENTIFIED BY '{self.key}'", False)
+        self.configure()
+        mu = self.root / "wp-content/mu-plugins"
+        mu.mkdir(exist_ok=True)
+        for fixture in ("edit-staff.php", "deny-first-grant.php", "lab-metrics.php"):
+            shutil.copy(HERE / fixture, mu)
+        os.environ.update(APERTURE_TEST_GRANT="1", APERTURE_TEST_ROLE="1", APERTURE_EXPECT_LATIN1="1" if self.latin1 else "0")
+
+    def configure(self):
+        self.sql(f"GRANT ALL ON {self.db}.* TO 'fixture'@'127.0.0.1'", False)
+        settings = {"DB_NAME": self.db, "DB_USER": "fixture", "DB_PASSWORD": self.key,
+                    "DB_HOST": "127.0.0.1:" + str(self.db_port), "WP_ENVIRONMENT_TYPE": "local",
+                    "FS_METHOD": "direct", "WP_HOME": self.base, "WP_SITEURL": self.base}
+        if self.latin1:
+            settings.update(DB_CHARSET="latin1", DB_COLLATE="")
+        cfg = "<?php\n$table_prefix = 'wp_';\n"
+        cfg += "".join(f"define('{k}', '{v}');\n" for k, v in settings.items())
+        for key in ("WP_HTTP_BLOCK_EXTERNAL", "DISABLE_WP_CRON", "AUTOMATIC_UPDATER_DISABLED",
+                    "APERTURE_TEST_GRANT", "APERTURE_TEST_ROLE", "APERTURE_TEST_LAB"):
+            cfg += f"define('{key}', true);\n"
+        cfg += "require_once __DIR__ . '/wp-settings.php';\n"
+        (self.root / "wp-config.php").write_text(cfg)
+
+    @contextmanager
+    def web(self):
+        address = ("127.0.0.1", self.port)
+        def ready():
+            with socket.create_connection(address, timeout=.3):
+                return True
+        args = ["php", "-d", "sendmail_path=/bin/true", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
+                "-d", "display_errors=0", "-S", address[0] + ":" + str(address[1]), "-t", str(self.root)]
+        with background(args, self.tmp / "php.log") as server:
+            wait_ready(server, ready)
+            yield
+
+    def verify(self):
+        folder = self.root / "wp-content/plugins"
+        with ZipFile(self.package) as archive:
+            actual = {str(p.relative_to(folder)) for p in (folder / "aperture-core").rglob("*") if p.is_file()}
+            check(actual == set(archive.namelist()) and all((folder / n).read_bytes() == archive.read(n)
+                  for n in actual), "Installed files match candidate exactly")
+
+    def lifecycle(self, owner, staff):
+        self.verify()
+        marker = "SELECT option_value FROM wp_options WHERE option_name='aperture_schema_version'"
+        check(self.sql(marker) == "1", "Schema ready before interruption")
+        self.sql("UPDATE wp_options SET option_value='0' WHERE option_name='aperture_schema_version'")
+        if self.latin1:
+            check(self.sql("SELECT COUNT(*) FROM wp_aperture_project_members") == "0", "Disposable member table empty")
+            self.sql("RENAME TABLE wp_aperture_project_members TO lab_original_members")
+        owner.goto("/wp-admin/")
+        retry = owner.locator('form:has(input[value="aperture_retry"])').first
+        data = retry.evaluate("el => Object.fromEntries(new FormData(el))")
+        check(self.sql(marker) == "0", "Administrator page leaves setup pending")
+        check(owner.request.get(POST + "?action=aperture_retry").status == 403, "GET retry denied")
+        check(owner.request.post(POST, form={"action": "aperture_retry"}).status == 403,
+              "Missing retry nonce denied")
+        check(staff.request.post(POST, form=data).status in (400, 403) and self.sql(marker) == "0",
+              "Helper cannot resume setup")
+        if self.latin1:
+            check(not self.sql("SHOW TABLES LIKE 'wp_aperture_project_members'"), "Only an explicit retry may create a missing table")
+        for _ in range(2):
+            check(owner.request.post(POST, form=data).ok and self.sql(marker) == "1",
+                  "Authorized retry leaves verified schema ready")
+        if self.latin1:
+            check(self.sql("SHOW TABLES LIKE 'wp_aperture_project_members'") == "wp_aperture_project_members",
+                  "Retry reconstructs missing empty table during pending setup")
+        response = owner.request.post("/wp-admin/index.php", form={"test": "unrelated"})
+        self.measure(response, "unrelated", 0, 0)
+
+    def measure(self, response, task, schema, membership):
+        values = response.headers.get("x-aperture-lab", "").split(",")
+        check(response.ok and len(values) == 5, "Instrumentation active for " + task)
+        meta, members, queries, micros, memory = map(int, values)
+        print("MEASURE", task, "schema", meta, "membership", members, "queries", queries,
+              "microseconds", micros, "peak_bytes", memory)
+        check(meta == schema and members == membership, "Query budget for " + task)
+
+    def regressions(self, owner, staff, password):
+        self.password = password
+        self.measure(owner.request.get(PROJECTS), "single", 3, 2)
+        owner.goto(SETTINGS)
+        form = owner.locator('form:has(#aperture_studio_name)').evaluate("el => Object.fromEntries(new FormData(el))")
+        contact = "SELECT option_value FROM wp_options WHERE option_name='aperture_studio'"
+        receipts = "SELECT COUNT(*) FROM wp_aperture_audit_events WHERE action='studio.updated'"
+        before = self.sql(contact)
+        self.sql("CREATE TRIGGER lab_fail BEFORE INSERT ON wp_aperture_audit_events "
+                 "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic rollback'")
+        try:
+            form["aperture_studio_name"] = "Rollback fixture"
+            check(owner.request.post(POST, form=form).status == 409, "Required receipt failure rejects save")
+            check(self.sql(contact) == before and self.sql(receipts) == "2", "Contact and receipts roll back together")
+            owner.reload()
+            check(owner.locator("#aperture_studio_name").input_value() == "Light & Lens Studio",
+                  "Owner reads prior value after rollback")
+        finally:
+            self.sql("DROP TRIGGER lab_fail")
+        check(owner.request.post(POST, form=form).ok and self.sql(receipts) == "3", "Retry after rollback succeeds once")
+        check(owner.request.post(POST, form=form).ok and self.sql(receipts) == "3", "Duplicate cannot commit twice")
+        valid = self.sql(contact)
+        bad = valid.replace("studio@example.org", "studio.example.org")
+        self.sql(f"UPDATE wp_options SET option_value=UNHEX('{bad.encode().hex()}') WHERE option_name='aperture_studio'")
+        try:
+            check("studio.example.org" not in owner.request.get(PROJECTS).text(), "Invalid stored address withheld")
+        finally:
+            self.sql(f"UPDATE wp_options SET option_value=UNHEX('{valid.encode().hex()}') WHERE option_name='aperture_studio'")
+        owner.goto(PROJECTS + "-clients")
+        client = owner.locator('form:has(input[value="client.created"])')
+        label = "Eva Fixture" if self.latin1 else "Éva 純"
+        client.locator('[name="name"]').fill(label)
+        client.locator('[name="email"]').fill("private@example.org")
+        client.locator("button").click()
+        check(label in owner.locator("#wpbody-content").inner_text(), "Client round trip for selected character set")
+        self.pages(owner, staff)
+        self.snapshot(owner, staff)
+
+    def pages(self, owner, staff):
+        def series(start, end):
+            return "(" + " UNION ALL ".join(f"SELECT {i} AS seq" for i in range(start, end + 1)) + ")"
+        self.sql("INSERT INTO wp_aperture_projects(client_id,title,lifecycle,version,created_at,updated_at) "
+                 "SELECT 1,CONCAT('Page ',seq),'draft',1,UTC_TIMESTAMP(),UTC_TIMESTAMP() FROM " + series(1, 19) + " s")
+        self.sql("INSERT INTO wp_users (ID,user_login,user_pass,display_name,user_registered) "
+                 "SELECT seq,CONCAT('fixture',seq),'!',CONCAT('Helper ',seq),UTC_TIMESTAMP() FROM " + series(100, 204) + " s")
+        self.sql("""INSERT INTO wp_usermeta(user_id,meta_key,meta_value)
+                  SELECT seq,'wp_capabilities','a:1:{s:14:"aperture_staff";b:1;}' FROM """ + series(100, 204) + " s")
+        self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "
+                 "SELECT p.id,s.seq,UTC_TIMESTAMP() FROM wp_aperture_projects p CROSS JOIN " + series(100, 120) + " s")
+        self.measure(owner.request.get(PROJECTS), "twenty", 3, 2)
+        owner.goto(PROJECTS)
+        check(owner.locator('input[value="member.removed"]').count() == 400, "Twenty members on each of twenty projects")
+        check(owner.locator('select[name="user_id"] option[value="120"]').count() == 0,
+              "Off-page assignments excluded from candidates")
+        check(owner.locator('select[name="user_id"] option[value="204"]').count() == 0,
+              "Candidate page bounded")
+        owner.goto(PROJECTS + "&aperture_members=2&aperture_candidates=2")
+        check(owner.locator('input[value="member.removed"]').count() == 20 and
+              owner.locator('select[name="user_id"] option[value="204"]').count() == 20, "Second pages remain independent")
+        self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "
+                 "SELECT 20,ID,UTC_TIMESTAMP() FROM wp_users WHERE user_login='assistantuser'")
+        self.visibility(owner, staff)
+
+    def visibility(self, owner, staff):
+        owner.goto(SETTINGS)
+        check(owner.locator("#aperture_studio_name").input_value() == "Rollback fixture", "Owner contact preserved")
+        response = staff.goto(PROJECTS)
+        check(response.ok and "wp-login.php" not in staff.url, "Helper reaches Projects with a valid login")
+        body = staff.locator("#wpbody-content").inner_text()
+        check("Page 19" in body and "Winter portraits" not in body and "Example Client" not in body
+              and "studio@example.org" not in body, "Assigned draft visible, revoked draft and client details withheld")
+
+    def snapshot(self, owner, staff):
+        self.accounts = [p.context.cookies() for p in (owner, staff)]
+        self.dump = sp.check_output([self.dumper, *self.client, "--single-transaction", "--skip-comments", self.db])
+        shutil.copytree(self.root, self.tmp / "copy")
+
+    def restore(self, browser):
+        self.db = "recovered"
+        self.root = self.tmp / "copy"
+        self.sql("CREATE DATABASE recovered CHARACTER SET utf8mb4", False)
+        sp.run([self.cli, *self.client, self.db], input=self.dump, check=True)
+        self.configure()
+        self.sql("DELETE FROM wp_usermeta WHERE meta_key='session_tokens'")
+        self.verify()
+        check(self.sql("SELECT COUNT(*) FROM wp_aperture_project_members") == "421" and
+              self.sql("SELECT COUNT(*) FROM wp_aperture_audit_events WHERE action='studio.updated'") == "3",
+              "Membership and receipt counts restored")
+        with self.web():
+            pages = []
+            for username, cookies in zip(("photographer", "assistantuser"), self.accounts):
+                page = browser.new_page(base_url=self.base)
+                page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(self.base + "/") else route.abort())
+                page.context.add_cookies(cookies)
+                page.goto(PROJECTS)
+                check("wp-login.php" in page.url, "Pre-restore session invalidated for " + username)
+                page.context.clear_cookies()
+                login(page, username, self.password)
+                pages.append(page)
+            self.visibility(*pages)
+            self.measure(pages[0].request.get(PROJECTS), "restored", 3, 2)
+        if os.getenv("APERTURE_PREVIOUS_ZIP"):
+            self.reference(pages[0])
+
+    def reference(self, owner):
+        previous = Path(os.environ["APERTURE_PREVIOUS_ZIP"])
+        if hashlib.sha256(previous.read_bytes()).hexdigest() != "3531ceeb4c82638bbdc7317b365b61f02732f3ae8ca1370725910563ac5aa1f2":
+            raise ValueError("Reference measurement requires the archived 0.2.2 package")
+        # Use only the temporary restored copy, after all candidate checks.
+        plugins = self.root / "wp-content/plugins"
+        (plugins / "aperture-core").rename(self.tmp / "tested")
+        with ZipFile(previous) as archive:
+            archive.extractall(plugins)
+        with self.web():
+            self.measure(owner.request.post("/wp-admin/index.php", form={"test": "unrelated"}),
+                         "reference-unrelated", 3, 0)
+            self.measure(owner.request.get(PROJECTS), "reference-twenty", 3, 40)
+
+
+def verify_php_log(path):
+    """Report only diagnostic type, function and source basename from the disposable site."""
+    seen = set()
+    for line in path.read_text(errors="replace").splitlines():
+        level = re.search(r"PHP (Fatal|Warning|Parse|Deprecated)", line)
+        if not level:
+            continue
+        source = re.search(r"/([A-Za-z0-9_.-]+[.]php) on line ([0-9]+)", line)
+        function = re.search(r":  ?([A-Za-z_][A-Za-z0-9_]+)\(\)", line)
+        location = ":".join(source.groups()) if source else "startup or unknown"
+        seen.add((level[1], function[1] if function else "unknown", location))
+    for category in sorted(seen)[:10]:
+        print("PHP diagnostic:", *category, flush=True)
+    check(not seen, "No PHP runtime diagnostics")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("wordpress", type=Path)
+    parser.add_argument("--latin1", action="store_true", help="Exercise a blank DB_COLLATE")
+    parser.add_argument("--mysql", action="store_true")
+    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--basedir", type=Path, default=Path("/usr"))
+    args = parser.parse_args()
+    if args.previous:
+        if hashlib.sha256(args.previous.read_bytes()).hexdigest() != "3531ceeb4c82638bbdc7317b365b61f02732f3ae8ca1370725910563ac5aa1f2":
+            parser.error("Use the unmodified 0.2.2 installable ZIP")
+        os.environ["APERTURE_PREVIOUS_ZIP"] = str(args.previous.resolve(strict=True))
+    else:
+        os.environ.pop("APERTURE_PREVIOUS_ZIP", None)
+    with tempfile.TemporaryDirectory(prefix="aperture-") as name, sync_playwright() as automation:
+        site = Site(Path(name), PACKAGE, args.mysql, args.latin1)
+        print("Candidate SHA-256", hashlib.sha256(PACKAGE.read_bytes()).hexdigest())
+        server = ["--no-defaults", "--basedir=" + str(args.basedir.resolve()), "--datadir=" + name + "/data"]
+        daemon = "mysqld" if args.mysql else "mariadbd"
+        if args.mysql:
+            server.extend(["--mysqlx=OFF", "--secure-file-priv=NULL"])
+            messages = args.basedir.resolve() / "share/mysql-8.4"
+            if messages.is_dir():
+                server.append("--lc-messages-dir=" + str(messages))
+            execute(daemon, *server, "--initialize", stderr=sp.DEVNULL)
+        else:
+            execute("mariadb-install-db", *server, "--skip-test-db", stderr=sp.DEVNULL)
+        with background([daemon, *server, "--socket=", "--bind-address=127.0.0.1", "--skip-name-resolve",
+                         "--port=" + str(site.db_port), "--init-file=" + str(site.init),
+                         "--pid-file=" + name + "/db.pid"], site.tmp / "db.log") as db:
+            wait_ready(db, lambda: execute(site.cli, *site.client, "-BN", "-e", "SELECT 1",
+                                           stderr=sp.DEVNULL) == "1")
+            print("Database", site.sql("SELECT VERSION()", False), "PHP", execute("php", "-r", "echo PHP_VERSION;"))
+            site.install(args.wordpress)
+            browser = automation.chromium.launch(executable_path=os.getenv("APERTURE_CHROMIUM"))
+            print("Chromium", browser.version)
+            try:
+                with site.web():
+                    run(browser, site.base, lab=site)
+                site.restore(browser)
+            finally:
+                browser.close()
+        verify_php_log(site.tmp / "php.log")
+
+
+if __name__ == "__main__":
+    main()

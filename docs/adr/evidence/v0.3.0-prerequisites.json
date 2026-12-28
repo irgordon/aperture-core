@@ -1,0 +1,220 @@
+{
+  "scope": "synthetic CLI experiments only",
+  "platform": [
+    "Linux",
+    "6.18.64",
+    "x86_64",
+    "ext4"
+  ],
+  "python": "3.12.16",
+  "inputs": {
+    "run.py": "9d2d0cb34ae1e3d5bb4166bf6006f150f4d1c55468d7041f8c0d2cb469a2b298",
+    "storage.py": "9070e494c46c010d8e69a793811dd00bbd45f1ea0cc675b5b5d36633a0a21073",
+    "stream.php": "db086e51f169916a07df5e84f89b377bd1828a18c577c01cf563e201175c62e8",
+    "policy.xml": "bcd3ad226c1612066b9a26c230070c6c1f6e65c36378485ce18fe128cf4a0efb",
+    "tiff.py": "940df63d54160724ca14e28b1f5ee0d0e0becd51e34b1258ad688878706ff081",
+    "decoder.php": "61f8430f5a30583cfc9d4e51d86f3f00b5313679a3c2dac3266a5eed5896963a"
+  },
+  "storage": {
+    "exclusive_create": "0600",
+    "duplicate": "EEXIST",
+    "wrong_key": "key",
+    "no_revision": "mapping revision",
+    "revised_mapping": "mapping revision",
+    "lock_contention": "refused",
+    "write_sync_reopen": "matched",
+    "root_symlink_create": "ENOTDIR",
+    "root_symlink_append": "ENOTDIR",
+    "root_symlink_read": "ENOTDIR",
+    "replaced_root": "directory identity",
+    "parent_symlink_create": "ENOTDIR",
+    "parent_symlink_append": "ENOTDIR",
+    "parent_symlink_read": "ENOTDIR",
+    "replaced_parent": "directory identity",
+    "leaf_symlink_create": "EEXIST",
+    "leaf_symlink_append": "ELOOP",
+    "leaf_symlink_read": "ELOOP",
+    "replaced_leaf": "file identity",
+    "substitution_after_open": "original bytes",
+    "hard_link": "link count",
+    "nonregular": "object type",
+    "broad_permissions": "permissions",
+    "isolated_cleanup": "removed"
+  },
+  "invalid_layouts": {
+    "short_header": "header",
+    "short_strip": "strip",
+    "over_limit": "header",
+    "cycle": "directory",
+    "too_many_tags": "entries",
+    "over_width": "dimensions"
+  },
+  "tiff": {
+    "runtime": {
+      "php": "8.4.29",
+      "imagick": "3.8.0",
+      "imagemagick": "ImageMagick 7.1.1-43 Q16 x86_64 22550 https://imagemagick.org",
+      "limits": {
+        "width": 512,
+        "height": 512,
+        "area": 262144,
+        "frames": 4,
+        "memory": 33554432,
+        "map": 0,
+        "disk": 0,
+        "thread": 1,
+        "initial_seconds": 0,
+        "process_seconds": 5
+      },
+      "gif": "denied by policy"
+    },
+    "changed_limits": "refused before image read",
+    "cases": {
+      "single": {
+        "ping": 1,
+        "decode": [
+          [
+            128,
+            96
+          ]
+        ],
+        "elapsed_us": 3368,
+        "peak_kib": 19724,
+        "directories": [
+          [
+            "main",
+            128,
+            96,
+            0
+          ]
+        ],
+        "sha256": "838f3c72e89d6497f2de244ed56daf2365e6d7c680de879cb6fc5ec19c74f65c",
+        "primary": 0,
+        "bytes": 12800
+      },
+      "pages": {
+        "ping": 2,
+        "decode": [
+          [
+            128,
+            96
+          ],
+          [
+            128,
+            96
+          ]
+        ],
+        "elapsed_us": 3116,
+        "peak_kib": 20004,
+        "directories": [
+          [
+            "main",
+            128,
+            96,
+            2
+          ],
+          [
+            "next",
+            128,
+            96,
+            2
+          ]
+        ],
+        "sha256": "b4a622e820c961cc513b9b78675bbf0b04e1bde2bf6cc2b0dc2410badd27c25b",
+        "primary": null,
+        "bytes": 25088
+      },
+      "reduced_next": {
+        "ping": 2,
+        "decode": [
+          [
+            128,
+            96
+          ],
+          [
+            32,
+            24
+          ]
+        ],
+        "elapsed_us": 3748,
+        "peak_kib": 19696,
+        "directories": [
+          [
+            "main",
+            128,
+            96,
+            0
+          ],
+          [
+            "next",
+            32,
+            24,
+            1
+          ]
+        ],
+        "sha256": "c4d524b4f8cd0f9e925efadee1e041fefb48975735e668f880c79c0079700e75",
+        "primary": null,
+        "bytes": 13568
+      },
+      "reduced_child": {
+        "ping": 1,
+        "decode": [
+          [
+            128,
+            96
+          ]
+        ],
+        "elapsed_us": 2554,
+        "peak_kib": 19816,
+        "directories": [
+          [
+            "main",
+            128,
+            96,
+            0
+          ],
+          [
+            "child",
+            32,
+            24,
+            1
+          ]
+        ],
+        "sha256": "dbf4a3277cd84d08a5d52d8b33d8c73c57335551b70bebd2ac4e152ef03757f3",
+        "primary": null,
+        "bytes": 13568
+      },
+      "unmarked_child": {
+        "ping": 1,
+        "decode": [
+          [
+            128,
+            96
+          ]
+        ],
+        "elapsed_us": 2553,
+        "peak_kib": 19916,
+        "directories": [
+          [
+            "main",
+            128,
+            96,
+            0
+          ],
+          [
+            "child",
+            128,
+            96,
+            0
+          ]
+        ],
+        "sha256": "9600db714e91264c9a7b081ac27368ec5fb8803e6771e9e4b65c300675878d6c",
+        "primary": null,
+        "bytes": 25088
+      }
+    }
+  },
+  "intended_host": "UNKNOWN",
+  "representative_exports": "UNKNOWN",
+  "schema_work": "BLOCKED"
+}
