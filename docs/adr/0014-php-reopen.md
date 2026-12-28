@@ -4,7 +4,13 @@ December 28, 2026 · [Original experiment](0011-verification-addendum.md) · [St
 
 ## Decision
 
-Keep schema 2 blocked. Test only generated files in a disposable private workspace. PHP must open the existing file without creation or truncation, acquire a nonblocking exclusive lock, and compare device, inode, type, permissions, owner, link count and expected size before any write. Recheck the handle after syncing. Never reopen by path after the identity check.
+Keep schema 2 blocked. Test only generated files in a disposable private workspace. PHP must open the existing file without creation or truncation, acquire a nonblocking exclusive lock, and compare device, inode, type, permissions, owner, link count and expected size before any write. Recheck the handle after syncing.
+
+**Trusted writers** are authorized root-level administrators and the designated PHP service account, including all code executing under that account. No untrusted identity may modify file contents, or create, replace, rename or delete entries within private storage or its containing directories. Trusted writers must not substitute entries during an operation.
+
+**Handle and path use.** Each write must use the handle that was identity-checked and locked for that operation, without reopening by path. Read-only decoding and controlled cleanup may use server-generated private paths only when the trusted-writer and containment guarantees are established. Maintain the required locks and identity checks. Any uncertainty blocks the operation.
+
+The owner approved these clarifications on December 28, 2026. They grant no implementation authority.
 
 This addresses only the tested reopen cases. A device and inode can be reused after deletion. A lock cannot constrain writers that ignore it. Even exclusive creation can land in a substituted parent. A path-based deletion can target a replacement after inspection. Neither risk is accepted. Do not create or delete client assets until the reference host proves that untrusted writers cannot replace those entries throughout the operation, or a separately approved adapter provides the missing guarantees. No Python dependency enters the plugin.
 
