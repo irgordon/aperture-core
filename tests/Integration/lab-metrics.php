@@ -11,7 +11,32 @@ defined( 'ABSPATH' ) || exit;
 
 if ( 'local' === wp_get_environment_type() && defined( 'APERTURE_TEST_LAB' ) && APERTURE_TEST_LAB ) {
 	add_filter( 'pre_wp_mail', '__return_true' );
-	add_filter( 'pre_http_request', static fn() => new \WP_Error( 'offline' ) );
+	add_filter(
+		'pre_http_request',
+		static function ( mixed $pre, mixed $args, string $url ) {
+			$endpoint = explode( '?', $url, 2 )[0];
+			$body     = match ( $endpoint ) {
+				'https://api.wordpress.org/core/version-check/1.7/' => '{"offers":[],"translations":[]}',
+				'https://api.wordpress.org/plugins/update-check/1.1/' => '{"plugins":{},"no_update":{},"translations":[]}',
+				'https://api.wordpress.org/themes/update-check/1.1/' => '{"themes":{},"no_update":{},"translations":[]}',
+				default => null,
+			};
+			if ( null === $body ) {
+				return new \WP_Error( 'offline' );
+			}
+			return array(
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'body'     => $body,
+				'headers'  => array(),
+				'cookies'  => array(),
+			);
+		},
+		10,
+		3
+	);
 	ob_start();
 	$aperture_counts = array( 0, 0, 0 );
 	$aperture_start  = microtime( true );
