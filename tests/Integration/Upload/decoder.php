@@ -133,7 +133,7 @@ function aperture_measure( bool $reference ): array {
 }
 
 $aperture_reference = '--reference' === ( $argv[1] ?? '' );
-if ( ( $aperture_reference ? 2 : 1 ) !== $argc ) {
+if ( ! isset( $argv[0] ) || isset( $argv[2] ) || ( ! $aperture_reference && isset( $argv[1] ) ) ) {
 	exit( 2 );
 }
 $aperture_limits = aperture_limits( $aperture_reference );
