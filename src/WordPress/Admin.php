@@ -222,6 +222,7 @@ final class Admin {
 		try {
 			$render();
 		} catch ( RuntimeException $error ) {
+			status_header( 503 );
 			wp_die( esc_html( self::failure( $error->getMessage() ) ), '', 503 );
 		}
 	}
