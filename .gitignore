@@ -46,3 +46,18 @@ wp-config.php
 # Note: If you wish to whitelist themes,
 # uncomment the next line
 #/wp-content/themes
+
+# Local development and generated packages
+/vendor/
+/dist/
+/.cache/
+/.phpunit.cache/
+/.phpunit.result.cache
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.pem
+*.key
+*.sql
