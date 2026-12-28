@@ -12,6 +12,12 @@ defined( 'ABSPATH' ) || exit;
 if ( 'local' === wp_get_environment_type() && defined( 'APERTURE_TEST_LAB' ) && APERTURE_TEST_LAB ) {
 	add_filter( 'pre_wp_mail', '__return_true' );
 	add_filter(
+		'translations_api',
+		static function (): array {
+			return array( 'translations' => array() );
+		}
+	);
+	add_filter(
 		'pre_http_request',
 		static function ( mixed $pre, mixed $args, string $url ) {
 			$endpoint = explode( '?', $url, 2 )[0];
