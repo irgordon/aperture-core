@@ -1,0 +1,38 @@
+{
+  "scope": "Development only",
+  "version": "0.2.4",
+  "schema": 1,
+  "sha256": {
+    "aperture-core-0.2.4.zip": "69e4394f917f65132697b529d970fb886c6da788e0bc52e69256cd12fd0e899d",
+    "aperture-core-0.2.4.inventory.json": "f738436d53c16493c24b92ffc2303def36395d9ff36025b4f42925c7332811dd"
+  },
+  "runtime_files": [
+    "aperture-core/LICENSE",
+    "aperture-core/aperture-core.php",
+    "aperture-core/src/Projects/Access.php",
+    "aperture-core/src/Projects/Audit.php",
+    "aperture-core/src/Projects/Change.php",
+    "aperture-core/src/Projects/FieldError.php",
+    "aperture-core/src/Projects/Records.php",
+    "aperture-core/src/Requirements.php",
+    "aperture-core/src/WordPress/Admin.php",
+    "aperture-core/src/WordPress/Database.php",
+    "aperture-core/src/WordPress/Feedback.php",
+    "aperture-core/src/WordPress/Memberships.php",
+    "aperture-core/src/WordPress/Schema.php",
+    "aperture-core/src/WordPress/Setup.php",
+    "aperture-core/src/WordPress/Studio.php",
+    "aperture-core/src/WordPress/Workspace.php"
+  ],
+  "third_party_runtime": [],
+  "build_components": 34,
+  "composer_lock_sha256": "6da651cc1f0f87f7a0aac9e8544b623ed0f4093f2aed2e14100edec3352b195a",
+  "local": {
+    "php": "8.4.29",
+    "unit_tests": 71,
+    "assertions": 194
+  },
+  "schema_2": "BLOCKED",
+  "reference_host": "UNKNOWN",
+  "representative_exports": "UNKNOWN"
+}
