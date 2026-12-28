@@ -53,3 +53,4 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0013](../adr/0013-studio-patch.md) | Studio corrections and development baseline |
 | [0014](../adr/0014-php-reopen.md) | PHP file identity experiment and outstanding host checks |
 | [0014 kickoff addendum](../adr/0014-kickoff-addendum.md) | v0.3.0 baseline, entry gates and changelog convention |
+| [0014 reference evidence addendum](../adr/0014-reference-evidence-addendum.md) | Host containment criteria and bounded reference-export decoder |
