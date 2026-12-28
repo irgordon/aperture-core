@@ -103,7 +103,7 @@ function aperture_measure( bool $reference ): array {
 		$pixels    += $width * $height;
 		$metadata[] = array( $width, $height );
 	}
-	if ( count( $metadata ) !== $count || array( $info[0], $info[1] ) !== ( $metadata[0] ?? null ) ) {
+	if ( count( $metadata ) !== $count || array( $info[0], $info[1] ) !== $metadata[0] ) {
 		exit( 8 );
 	}
 	$probe->clear();
