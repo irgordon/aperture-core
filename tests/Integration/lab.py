@@ -14,7 +14,7 @@ import time
 from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
-from studio import PACKAGE, PROJECTS, SETTINGS, POST, check, run
+from studio import PACKAGE, PROJECTS, SETTINGS, POST, check, login, run
 
 HERE = Path(__file__).resolve().parent
 
@@ -260,12 +260,7 @@ class Site:
                 page.goto(PROJECTS)
                 check("wp-login.php" in page.url, "Pre-restore session invalidated for " + username)
                 page.context.clear_cookies()
-                page.goto("/wp-login.php")
-                page.locator("#user_login").fill(username)
-                page.locator("#user_pass").fill(self.password)
-                page.locator("#wp-submit").click()
-                page.locator("#wpadminbar").wait_for(state="attached")
-                check(page.locator("#wpadminbar").count() == 1, "Fresh login verified for " + username)
+                login(page, username, self.password)
                 pages.append(page)
             self.visibility(*pages)
             self.measure(pages[0].request.get(PROJECTS), "restored", 3, 2)

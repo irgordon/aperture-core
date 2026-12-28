@@ -19,6 +19,21 @@ def check(ok, name):
     print("PASS", name)
 
 
+def login(page, username, password):
+    """Authenticate through WordPress, then verify the browser session and identity."""
+    page.set_default_timeout(60000)
+    if not page.request.get("/wp-login.php", max_redirects=0).ok:
+        raise AssertionError("Login form unavailable")
+    response = page.request.post("/wp-login.php", max_redirects=0, form={
+        "log": username, "pwd": password, "testcookie": "1", "wp-submit": "Log In",
+    })
+    if response.status != 302:
+        raise AssertionError(f"Login rejected for {username} (HTTP {response.status})")
+    profile = page.goto("/wp-admin/profile.php", wait_until="domcontentloaded")
+    check(profile.ok and page.locator("#wpadminbar").count() == 1
+          and page.locator("#user_login").input_value() == username, "Login " + username)
+
+
 def run(browser, base, shots=None, lab=None):
     password = secrets.token_urlsafe(26)
     edit_role = os.getenv("APERTURE_TEST_ROLE") == "1"
@@ -40,15 +55,6 @@ def run(browser, base, shots=None, lab=None):
     })
     check(result.ok and "Success!" in result.text(), "WordPress installed")
 
-    def login(page, username):
-        page.set_default_timeout(60000)
-        page.goto("/wp-login.php")
-        page.locator("#user_login").fill(username)
-        page.locator("#user_pass").fill(password)
-        page.locator("#wp-submit").click()
-        page.locator("#wpadminbar, #login_error").first.wait_for(state="attached")
-        check(page.locator("#wpadminbar").count() == 1, "Login " + username)
-
     def user(username, role):
         owner.goto("/wp-admin/user-new.php")
         key = "_wpnonce_create-user"
@@ -60,7 +66,7 @@ def run(browser, base, shots=None, lab=None):
         })
         check(response.ok and "update=add" in response.url, "Created " + role)
         page = local_page()
-        login(page, username)
+        login(page, username, password)
         return page
 
     def denied(page, path, label):
@@ -153,7 +159,7 @@ def run(browser, base, shots=None, lab=None):
         check(owner.locator('a[href="mailto:studio@example.org"]').count() == 1, "Retry preserves the committed contact")
         screenshot("studio")
 
-    login(owner, "photographer")
+    login(owner, "photographer", password)
     owner.goto("/wp-admin/plugin-install.php?tab=upload")
     owner.locator("#pluginzip").set_input_files(previous or PACKAGE)
     owner.locator("#install-plugin-submit").click()
