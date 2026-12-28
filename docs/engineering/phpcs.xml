@@ -1,0 +1,134 @@
+<?xml version="1.0"?>
+<ruleset xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	name="WordPress Project Coding Standards"
+	xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/PHPCSStandards/PHP_CodeSniffer/master/phpcs.xsd">
+
+	<description>Enforces WordPress Coding Standards (WPCS 3.x) aligned with CODING_STYLE.md.</description>
+
+	<!-- =================================================================== -->
+	<!-- 1. Files & Exclusions                                               -->
+	<!-- =================================================================== -->
+	<file>.</file>
+
+	<!-- Exclude third-party dependencies, build artifacts, and generated files. -->
+	<exclude-pattern>/vendor/*</exclude-pattern>
+	<exclude-pattern>/node_modules/*</exclude-pattern>
+	<exclude-pattern>/build/*</exclude-pattern>
+	<exclude-pattern>/dist/*</exclude-pattern>
+	<exclude-pattern>*.asset.php</exclude-pattern>
+
+	<!-- =================================================================== -->
+	<!-- 2. CLI Arguments & Performance                                      -->
+	<!-- =================================================================== -->
+	<!-- Only scan PHP files (use @wordpress/scripts for JS/CSS linting). -->
+	<arg name="extensions" value="php"/>
+
+	<!-- Show progress (p) and sniff codes (s) in all reports. -->
+	<arg value="ps"/>
+
+	<!-- Strip the file paths down to the relevant bit. -->
+	<arg name="basepath" value="."/>
+
+	<!-- Use colors in CLI output and run checks in parallel. -->
+	<arg name="colors"/>
+	<arg name="parallel" value="8"/>
+
+	<!-- =================================================================== -->
+	<!-- 3. WordPress & PHP Version Targets                                  -->
+	<!-- =================================================================== -->
+	<!--
+		Update this to match your plugin or theme's "Requires at least" header.
+		Used by WPCS to flag deprecated core functions, classes, and hooks.
+	-->
+	<config name="minimum_wp_version" value="7.2"/>
+
+	<!--
+		Requires the phpcompatibility/phpcompatibility-wp Composer package.
+		Keep testVersion in step with the "Requires PHP" header.
+	-->
+	<config name="testVersion" value="8.3-"/>
+	<rule ref="PHPCompatibilityWP"/>
+
+	<!-- =================================================================== -->
+	<!-- 4. Core WordPress Coding Standards                                  -->
+	<!-- =================================================================== -->
+	<!--
+		Includes WordPress-Core, WordPress-Extra, and WordPress-Docs:
+		- Formatting, Yoda conditions, spacing, and PHPDoc standards.
+		- Security: escaping, sanitization, nonce verification, prepared SQL.
+		- Core APIs: enforces WP HTTP/Filesystem APIs and wp_enqueue_*().
+		- Performance: flags slow meta/tax queries (WordPress.DB.SlowDBQuery).
+	-->
+	<rule ref="WordPress"/>
+
+	<!-- =================================================================== -->
+	<!-- 5. Global Collisions & Internationalization (i18n)                  -->
+	<!-- =================================================================== -->
+	<!--
+		Enforce a unique prefix/namespace for all global functions, classes,
+		constants, hooks, and options. The prefixes are "aperture" and "ApertureCore".
+	-->
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="aperture"/>
+				<element value="ApertureCore"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!--
+		Enforce a single, consistent text domain for all translation functions.
+		The Text Domain header is "aperture-core".
+	-->
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array">
+				<element value="aperture-core"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!-- =================================================================== -->
+	<!-- 6. Security & Capabilities                                          -->
+	<!-- =================================================================== -->
+	<!--
+		Enforce capability checks over role names. Add any custom capabilities
+		registered by your plugin below so they are recognized as valid.
+	-->
+	<rule ref="WordPress.WP.Capabilities">
+		<properties>
+			<property name="custom_capabilities" type="array">
+				<element value="aperture_manage_projects"/>
+				<element value="aperture_manage_payments"/>
+				<element value="aperture_manage_delivery"/>
+				<element value="aperture_manage_settings"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!-- =================================================================== -->
+	<!-- 7. Optional Modern PHP / Composer Overrides                         -->
+	<!-- =================================================================== -->
+	<!--
+		If you prefer modern PHP short array syntax ([]) over WordPress Core's
+		long array syntax (array()), uncomment the two rules below:
+	-->
+	<!--
+	<rule ref="WordPress">
+		<exclude name="Universal.Arrays.DisallowShortArraySyntax"/>
+	</rule>
+	<rule ref="Generic.Arrays.DisallowLongArraySyntax"/>
+	-->
+
+	<!--
+		If your project uses PSR-4 Composer autoloading (e.g., MyClass.php
+		instead of class-my-class.php), uncomment the exclusion below:
+	-->
+	<!-- Class files follow PSR-4 names (MyClass.php). -->
+	<rule ref="WordPress.Files.FileName">
+		<exclude name="WordPress.Files.FileName.InvalidClassFileName"/>
+		<exclude name="WordPress.Files.FileName.NotHyphenatedLowercase"/>
+	</rule>
+
+</ruleset>
