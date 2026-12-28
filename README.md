@@ -1,0 +1,2 @@
+# aperture-core
+Wordpress Plugin
