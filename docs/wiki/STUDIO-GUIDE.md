@@ -1,14 +1,14 @@
-# Studio guide · 0.2.3
+# Studio guide · 0.2.4
 
 Use this development build on a disposable single WordPress site with test accounts. Keep client data and real photographs off the site. You can create clients, open drafts, assign helpers and inspect activity. Uploads, proofing, billing, invitations and delivery are outside this build.
 
-**Update WordPress first.** Aperture Core 0.2.3 requires one WordPress site running version 7.2 or newer and PHP 8.3 or newer. These steps apply to a fresh installation and to replacement of an earlier build.
+**Update WordPress first.** Aperture Core 0.2.4 requires one WordPress site running version 7.2 or newer and PHP 8.3 or newer. These steps apply to a fresh installation and to replacement of an earlier build.
 
 ## Install or update
 
 1. Back up the database, plugin files, settings and media together. Confirm you can restore them. Use a single WordPress installation with the [required database and runtime](../engineering/IMPLEMENTATION.md).
 2. Update WordPress and PHP on the test copy if needed. Verify the existing owner before replacing a plugin. If an established studio has lost its owner setting, restore the trusted mapping. Never clear ownership to reopen setup.
-3. Check the SHA-256 checksum of `aperture-core-0.2.3.zip` against the [recorded build](../adr/0010-verification-addendum.md). In **Plugins → Add Plugin → Upload Plugin**, upload the plugin ZIP. Choose **Replace current with uploaded** for an update. Activate if inactive. The source ZIP is for development.
+3. Check the SHA-256 checksum of `aperture-core-0.2.4.zip` against the [recorded build](../adr/0013-studio-patch.md). In **Plugins → Add Plugin → Upload Plugin**, upload the plugin ZIP. Choose **Replace current with uploaded** for an update. Activate if inactive. The source ZIP is for development.
 4. Open WordPress administration as the site administrator. If setup pauses, check the notice. For a busy update, wait and try again. For a database mismatch, inspect the backup and resolve the discrepancy before using **Retry studio setup**. Never delete a table or lower the version to force a retry.
 5. On a new installation, open **Aperture Core → Projects** promptly. Check the login, then choose **Make this account the studio owner**. Only that administrator can resume an interrupted claim.
 
@@ -26,7 +26,7 @@ To make a change, select **Edit studio details** on Projects or open **Studio Se
 
 ## Retry an interrupted installation
 
-If an earlier installation stopped at “paused access” during activation, keep the database and settings in place. Have the administrator check the cause. If the character set or collation was blank, replace the plugin with 0.2.3 on a supported site and activate it again. On an active site, use **Retry studio setup** if prompted. Confirm that Projects opens and any existing owner and clients are still present.
+If an earlier installation stopped at “paused access” during activation, keep the database and settings in place. Have the administrator check the cause. If the character set or collation was blank, replace the plugin with 0.2.4 on a supported site and activate it again. On an active site, use **Retry studio setup** if prompted. Confirm that Projects opens and any existing owner and clients are still present.
 
 If the notice says the existing tables use a different collation, stop. The collation controls how the database compares text. Ask the administrator to compare the original WordPress settings and database defaults with the current values. Restore the verified settings before retrying. This patch does not convert stored text or change which characters a site can save.
 
@@ -58,7 +58,7 @@ Deactivation keeps records, options, capabilities and files. For a failed update
 
 ## Review staff and activity
 
-Use **Next members** and **Previous members** to review assigned people in groups of 20. Use **Next candidates** and **Previous candidates** for eligible account pages of up to 100. Assignment changes still require the owner’s project and settings permissions.
+Use **Next members** and **Previous members** to review assigned people in groups of 20. Each project keeps its own place. The candidate list is shared across projects. Use **Next candidates** and **Previous candidates** for eligible account pages of up to 100. Assignment changes still require the owner’s project and settings permissions.
 
 Activity records a changed studio contact without the name or address. An older form cannot overwrite a newer contact. Repeating a committed save adds no extra receipt. A denied settings or workspace write may appear once per account and action in each minute. Refresh the form after a conflict.
 
