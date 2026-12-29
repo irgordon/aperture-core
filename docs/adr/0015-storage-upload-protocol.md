@@ -6,12 +6,7 @@ December 28, 2026 · Owner decision for v0.3.0 development · [Roadmap](../produ
 
 Build the upload runtime against assumed limits on disposable sites with non-client files. Defer measurements to the v0.3.0 verification checkpoint. This permits development before the two evidence sets are available. It does not certify a host, approve client use, publish a build or move proof generation and Action Scheduler forward from 0.4.0.
 
-| Gate | Status | What that means |
-| --- | --- | --- |
-| Schema 2 implementation | MERGED | [0.2.7 at d8280cd](https://github.com/irgordon/aperture-core/commit/d8280cd8972da4e58d44a4fc9290a1a061935449) supplies the [three tables and migration](0006-schema-2-addendum.md). |
-| Reference host containment | DEFERRED (ASSUMED) | No reference host result. Verify the actual service account, writers, mappings and limits. |
-| Representative TIFF evidence | DEFERRED (ASSUMED) | No real export profile. Keep the single-image rule. |
-| Upload runtime | UNBLOCKED | Implement the four components below. UP-1, UP-2 and OP-2 remain open. |
+See the [roadmap](../product/ROADMAP.md) for current status.
 
 This supersedes the sequencing restrictions in [ADR 0011](0011-upload-prerequisites.md), [ADR 0014](0014-php-reopen.md) and the [kickoff](0014-kickoff-addendum.md) for this scope. [ADR 0006](0006-private-uploads.md) still governs unless amended below. Assumptions guide implementation. Missing prerequisites at runtime must stop the operation.
 
@@ -50,7 +45,7 @@ Stream assembly to disk. Treat a 512 MB PHP memory ceiling and 30–60 second re
 
 **Worker assumptions.** Model a 2 vCPU, 4 GB host. At 100 million pixels, 16-bit RGB or RGBA samples alone occupy 600–800 MB before decoder overhead. Trial limits per worker are 256 MB memory, 512 MB memory map, one thread and 1–2 GB private disk cache. These [ImageMagick limits](https://imagemagick.org/script/security-policy.php) do not bound total process memory. Enforce independent time, process and scratch limits. Restrict coders and delegates. Refuse unsafe jobs before decoding. Confirm actual concurrency, disk headroom and effective policy before accepting the profile.
 
-## 4. Resumable TypeScript uploader (UP-1)
+## 4. Resumable uploader (UP-1)
 
 Load only on the project screen. Hash one slice at a time. Persist the site, account, project, request ID, session reference, sizes and ordered hashes in IndexedDB. Exclude photographs, credentials and nonces. On resume, reauthenticate, reselect and compare the entire file including the unsent tail. Query the authorized server manifest and cursor. Send only unconfirmed chunks. Poll pending validation without spending attempts.
 
@@ -60,7 +55,9 @@ Load only on the project screen. Hash one slice at a time. Persist the site, acc
 
 **Cons.** A worker can stall or exhaust scratch space. Group readability requires an access review. Real exports may be refused. Host findings could require revising the sealed identity fields and another migration.
 
-**Constraints.** A separate build decision precedes TypeScript tooling or dependency changes. Keep the exact worker dispatch mechanism, concurrency, lock wait values, request rates and unresolved wire fields open for review before their implementation. No new dependency, schema change or public download is authorized here. Keep upload access disabled wherever the required safeguards cannot be established.
+**Owner decision · December 29, 2026.** Build JPEG upload, resume and validation for disposable development sites, using plain JavaScript without a build step and WP-Cron for validation. Changes within this scope and the existing security boundary need only PR review and CI. This replaces the TypeScript plan for this uploader. A promotes the tested plan and session rules, transfers and seals private bytes. B runs validation later. A sealed transfer grants no access. Action Scheduler stays in 0.4.0.
+
+**Constraints.** Use the five routes above. Creation uses `request_id`, `display_name`, `total_bytes`, `chunk_bytes` and `digests`. Errors expose a fixed code only. Serialize mutations per session without waiting, from the fresh cursor read through recovery, append and database confirmation. Acquire the site writer second and keep it out of byte transfer. Require operator-enforced request and rate bounds. Use the injected approval on disposable sites only. No new dependency, schema, public access or deployment. Plain JavaScript removes a build dependency but requires browser checks. WP-Cron may need an external trigger on quiet sites. Review worker concurrency before B.
 
 Before closing v0.3.0, follow the [reference evidence procedure](0014-reference-evidence-addendum.md). Test as the PHP service account, inventory writers and public aliases, verify private creation, reopen, deletion and direct access denial. Measure body limits, peak memory, duration and scratch use. Compare untouched non-client Lightroom, Photoshop, camera and true multipage TIFF exports with bounded directory and frame results, resource use or documented refusals. Record versions and settings. Review deviations and repeat the applicable UP-1, UP-2 and OP-2 checks. Synthetic CI alone cannot close these gates.
 
