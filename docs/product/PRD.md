@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A photographer needs to deliver a private shoot without manually tracking photo selections, approval emails and payment receipts across different tools. Aperture Core keeps those records with the project on the studio's WordPress site. The owner can finish a job from start to archive without creating a staff account.
+A photographer needs to deliver a private shoot without manually tracking photo selections, approval emails and payment receipts across different tools. Aperture Core keeps those records with the project on the studio's WordPress site. The owner can finish a job from start to archive without creating a staff account, and maintain a separate public portfolio without editing theme code. The [production roadmap](ROADMAP.md) defines the release priorities, supported envelope and mandatory acceptance criteria.
 
 ## People and access
 
@@ -14,7 +14,8 @@ A photographer needs to deliver a private shoot without manually tracking photo 
 | Upload images, prepare proofs and match finals | Yes | Assigned projects | No |
 | Publish proofs, invite the client or reopen proofing | Yes | No | No |
 | Select, comment and confirm approval as the client | No | No | Own active proofing round |
-| Pay an outstanding balance through hosted checkout | No | No | Own balance only |
+| View payment and delivery eligibility | Yes | Assigned project, eligibility only | Own balance only |
+| Manage and publish public portfolio collections | Yes | No | No |
 | Reconcile money, record offline payment or restore revoked access | Yes | No | No |
 | Release, extend or revoke delivery | Yes | Assigned projects with delivery permission | No |
 | Retrieve the released files as the client | No | No | Valid session and grant only |
@@ -24,24 +25,28 @@ The owner is also the primary photographer. Staff is one optional WordPress role
 
 ## The owner’s workflow
 
-1. **Set up once.** Check the host. Choose private storage, a watermark, sender, access defaults and retention. Configure credentials only for services in use. Run a test with sample images.
+1. **Set up once.** Check the host. Choose private storage, a watermark, sender, access defaults and retention. Configure local storage and email settings. Run a test with sample images.
 2. **Open a project.** Choose one client. Set a price and currency, payment terms, selection allowance, any extra charge, deadline and expiry. Optionally assign a staff member.
-3. **Prepare proofs.** Upload JPEG, PNG or TIFF originals. Resume interrupted files. Review proof quality and failed jobs before sending the invitation.
+3. **Prepare proofs.** Upload supported originals. Resume interrupted files. Inspect protected thumbnails and full-image previews, curate the gallery, and review proof quality and failed jobs before sending the invitation.
 4. **Collect approval.** The client selects and comments. Show the reviewed selection and price together. Save the exact approved revision and notify the owner. Reopening starts a new round and preserves the old approval.
-5. **Finish the job.** Edit outside WordPress and match a finished image to each approved selection. Check the balance. If no payment is required, record that term explicitly.
-6. **Release and archive.** Review the intended recipient, file count, expiry and any blockers. Confirm release. Inspect retrieval history, extend or revoke access if needed, then archive. Archiving ends new access and retains records under the studio policy.
+5. **Finish the job.** Edit outside WordPress and visually match finished images to approved selections. Explicitly select delivery files and review the exact archive manifest, missing finals, and balance. If no payment is required, record that term explicitly.
+6. **Release and archive.** Review the intended recipient, file count, expiry and any blockers. Freeze the manifest, verify the prepared archive and confirm release. Inspect retrieval history, extend or revoke access if needed, and issue an immutable replacement release for authorized rework. Archive when complete. Archiving ends new access and retains records under the studio policy.
 
 ## The client’s workflow
 
-Open the invitation and choose **Continue**. Browse a watermarked gallery, view a larger proof, select images and leave comments. See the saved count and any additional charges before confirming approval. Pay a balance when required. After release, verify the session, enter a one-time code if requested and download individual files or a ZIP.
+Open the invitation and choose **Continue**. Browse a watermarked gallery, view a larger proof, select images and leave comments. See the saved count and any additional charges before confirming approval. Arrange payment with the studio when required; the owner records payment. After release, verify the session, enter a one-time code if requested and download individual files or a ZIP.
 
 | When something goes wrong | What the person sees or can do |
 | --- | --- |
 | Invitation expired or was revoked | Request help without revealing whether another project exists. A request cannot restore revoked access. |
 | Selections have changed since review | Reload the current selection and price, then confirm again. |
-| Payment pending or failed | Show the actual status. Offer another attempt only when it cannot duplicate an unsettled charge. |
+| Payment outstanding or under review | Show the actual status without granting access. Refer the client to the studio. |
 | Final missing or payment outstanding | Tell the owner which condition blocks release. Staff see only the action they can take. |
-| Transfer interrupted | Retry within the grant limits. Request a replacement when a single-use grant is spent. |
+| Transfer interrupted | Resume within the authorized download lease (24 hours by default, capped by release/grant expiry) without consuming an additional allowance. |
+
+## Public portfolio workflow
+
+The owner uploads dedicated photographs or explicitly authorizes eligible private photographs for publication. Generate separate sanitized public derivatives, arrange collections, preview, publish, and unpublish. Manage titles, captions, alternative text, covers and layout from wp-admin. Display collections through a shortcode, Gutenberg block or PHP rendering API in classic and block themes. Public views never expose private project media or client records. Publication withdrawal invalidates controlled exposure and caches; separately authorized shared collection membership may remain.
 
 ## Interface
 
@@ -50,22 +55,24 @@ The default WordPress landing screen is **Projects**. It shows work awaiting rev
 | View | Purpose |
 | --- | --- |
 | Projects | Search and filter only accessible projects by client and status. Show the next action. |
-| Project detail | Keep uploads, proofs, selections, comments, timeline, finals and delivery together. Restrict payments and sensitive audit information to the owner. |
+| Project detail | Keep uploads, protected previews, proof curation, selections, comments, timeline, final matching, explicit ZIP manifest and versioned delivery together. Restrict payments and sensitive audit information to the owner. |
 | Uploads | Show progress, retry and cancel inside the project. Flag failures on Projects. |
-| Settings and Health | Owner controls for storage, watermark, identity, payments, email, assignments, retention and access. Show queue, disk, webhook and host checks. |
-| Client portal | Access, gallery, viewer, selection review, approval, checkout and downloads. Use the studio logo, accessible colors and keyboard controls. |
+| Settings and Health | Owner controls for storage, watermark, identity, payments, email, assignments, retention and access. Show queue, decoder/color, disk and host checks. |
+| Portfolio | Create, arrange, preview, publish and withdraw public collections independently of client galleries. |
+| Client portal | Access, gallery, viewer, selection review, approval, payment status and downloads. Use the studio logo, accessible colors and keyboard controls. |
 
 Show loading, empty, saved and error states where relevant. Ask for confirmation before destructive actions. Save selections as the client works. Never convert an autosave into approval.
 
 ## Version 1.0.0 scope
 
 - Owner-only operation, optional staff, projects, clients, activity history and email notifications.
-- Resumable uploads, private local storage or S3 with CloudFront, watermarked proofs, selections, comments and preserved approval records.
-- Stripe and PayPal as supported checkout choices, audited manual payment and no-payment projects. Setup can use just one method.
-- Controlled release, optional one-time codes, limited downloads, ZIPs, health checks and stalled-job recovery.
+- Resumable uploads, private local storage, watermarked and color-managed proofs, visual curation, selections, comments and preserved approval records.
+- Audited manual payment and no-payment projects; entitlement-controlled delivery.
+- Explicit immutable manifests and versioned releases, optional one-time codes, limited resumable downloads, professional ZIPs, health checks and stalled-job recovery.
+- Public portfolio management with independent publication authorization, sanitized derivatives and theme-independent rendering.
 - Studio export, WordPress personal data export and erasure, manual plugin updates and owner-facing version notices where a feed is available.
 
-**Outside version 1.0.0** are Cloudinary, ImageKit, Square, Authorize.net, Amazon Pay, RAW uploads and a backup API. They have no installation or database requirements. Booking, contracts, editing, print fulfillment, storefronts, public portfolios, multisite and hosting other studios are outside the product.
+**Outside the initial production release:** integrated payment gateways, subscriptions, cloud object storage, Lightroom integration, AI culling, native mobile applications and RAW delivery. Booking, contracts, editing, print fulfillment, storefronts and hosting other studios are outside the product.
 
 ## Acceptance criteria
 
@@ -81,8 +88,8 @@ Each row describes a test to perform before claiming support. The [implementatio
 | PR-2 | Every proof is watermarked. Proofs and downloads contain no location or device metadata. |
 | PR-3 | Concurrent or repeated approval produces one snapshot of the confirmed selection and price. |
 | PR-4 | Reopening preserves prior approvals. Old finals and links cannot authorize the new revision. |
-| PY-1 | Replayed or out-of-order events cannot apply the same payment twice or undo a later refund. |
-| PY-2 | Returning from checkout never marks the project paid. Wrong amounts, currencies or projects cannot satisfy the balance. |
+| PY-1 | Repeated or conflicting manual payment operations cannot apply the same payment twice or undo a later refund. |
+| PY-2 | Browser claims cannot mark a project paid. Wrong amounts, currencies or projects cannot satisfy the balance. |
 | PY-3 | A full refund or dispute revokes further delivery. A partial refund leaves existing access unchanged and blocks release or extension until owner review. |
 | PY-4 | Only the owner can record a manual payment. A reason, amount, currency, actor and time are recorded. |
 | DL-1 | Early payment, missing finals, a stale approval or a missing release action cannot grant access. |
@@ -97,4 +104,9 @@ Each row describes a test to perform before claiming support. The [implementatio
 | OP-3 | A release ZIP installs and upgrades from either allowed source. The owner stops installation if the checksum differs. No automatic replacement occurs. |
 | OP-4 | A restored test copy recovers approval history and private media. A previous revocation still blocks access. |
 | OP-5 | Studio export omits secrets. Privacy erasure removes eligible data and preserves required, pseudonymized history. |
-| UX-1 | Core client and admin journeys meet the accessibility and performance targets in the implementation plan. |
+| UX-1 | Core client and admin journeys meet the accessibility and performance requirements in the roadmap. |
+| DL-5 | The exact curated archive manifest is frozen; an authorized retouch replacement preserves prior history and does not require redundant payment. |
+| DL-6 | Interrupted large archive delivery resumes within the authorized lease without consuming another allowance; revoked or expired access fails. |
+| PF-1 | Public collections are editable from wp-admin and render in Ian Gordon Photography and another supported theme. |
+| PF-2 | Publication and withdrawal expose only authorized public derivatives, preserve private boundaries and invalidate controlled caches. |
+| PR-5 | Validated color-managed proofs and public derivatives preserve expected appearance; delivered finals retain intended color, orientation and image fidelity without sensitive metadata. |
