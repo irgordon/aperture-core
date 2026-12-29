@@ -4,7 +4,7 @@ A client who opens a proof should see a watermarked preview from their shoot. An
 
 ## Mandatory security invariants
 
-These rules apply when the relevant operation exists. A design requirement does not establish that a feature ships or that a check passed. Use the [dated assessment](../adr/0009-assessment-addendum.md) for baseline evidence and the [review gates](../engineering/SECURITY-GATES.md) to decide readiness.
+These rules apply when the relevant operation exists. A design requirement does not establish that a feature ships or that a check passed. The [roadmap](../product/ROADMAP.md) controls initial production scope; provider and remote-storage safeguards apply only if such integrations are separately approved. Use the [dated assessment](../adr/0009-assessment-addendum.md) for baseline evidence and the [review gates](../engineering/SECURITY-GATES.md) to decide readiness.
 
 | ID | Rule | Required demonstration |
 | --- | --- | --- |
@@ -28,6 +28,9 @@ These rules apply when the relevant operation exists. A design requirement does 
 | SEC-018 | Revocation stops subsequent protected requests. | Check the next request, replay, queued work and final commit after grant removal. Require mediation where a bearer link would outlive revocation. |
 | SEC-019 | Bound all expensive work. | Enforce limits on requests, queries, bytes, concurrent work, time, pixels, memory, retries and cleanup. |
 | SEC-020 | Demonstrate restoration. | Recover a matching isolated copy and verify preserved data, permissions and revocations before reopening. |
+| SEC-021 | Public publication is independently authorized. | Verify draft, publication, shared collection membership and withdrawal; no private media or client details are exposed through public rendering. |
+| SEC-022 | Frozen delivery contents and entitlement are immutable. | Verify exact manifest and hashes, replacement activation, preserved history and refusal of unauthorized additions. |
+| SEC-023 | Download resume cannot bypass authorization or allowances. | Reserve an allowance atomically, reuse the bound lease for authorized resume, and deny subsequent requests after revocation or expiry. |
 
 ## Enforcement boundaries
 
@@ -86,6 +89,10 @@ Allow JPEG, PNG and TIFF only. Verify content, dimensions, pixel count, resource
 
 Proofing can serve only watermarked proofs and thumbnails. Use short-lived signed proof links after authorization. Local links resolve to the plugin's authenticated streaming endpoint. Strip location and device metadata from previews and delivery copies, including ZIP contents. Preserve originals unchanged. Keep sensitive pages and streams out of shared caches.
 
+## Public portfolio
+
+Owner-authorized publication requires explicit selection of eligible media and verified publication rights. Generate separate sanitized, color-managed public derivatives; stage before publication; never serve private source files, tokens, paths or client details through public views. Only an enabled asset with a visible membership in an authorized published collection may have controlled public exposure. Withdrawal invalidates the relevant publication association and controlled caches; shared derivatives remain public only for other authorized references, and global withdrawal removes all. Protect draft previews; render unavailable collections without privileged details. Audit publication transitions and fail safely on inconsistent state. Previously downloaded or independently cached copies cannot be recalled.
+
 ## Client sessions and delivery
 
 1. Generate unpredictable invitation, session and download secrets. Store only their cryptographic hashes. Bind each to its purpose, project, intended client and expiry. Bind downloads to the recipient email, release and matching client session.
@@ -93,7 +100,8 @@ Proofing can serve only watermarked proofs and thumbnails. Use short-lived signe
 3. Use cookies with `Secure`, `HttpOnly` and an appropriate `SameSite` value. Protect client writes with a session-bound anti-forgery token. For WordPress staff requests use the [REST authentication rules](https://developer.wordpress.org/rest-api/using-the-rest-api/authentication/) and [WordPress nonces](https://developer.wordpress.org/plugins/security/nonces/). A nonce cannot substitute for authorization.
 4. On a new device require a fresh link or verified one-time code. Store a protected code verifier, enforce ten-minute expiry, five attempts and one successful use. Throttle issue and verification. Limit link requests, uploads, downloads and retries too.
 5. Recheck authorization before every new transfer. Make single-use redemption atomic. Stream local files and any immediately revocable or single-use cloud files through the plugin. The later cloud design describes signed links lasting up to five minutes by default, capped by remaining grant life. An issued bearer link can remain usable until expiry. Keep that mode disabled for immediate revocation. Before introducing any weaker revocation contract, require an explicit owner decision and reconcile SEC-018.
-6. Bind each ZIP to one approved release, check the grant before serving it and purge it after its separate expiry. Deny by default when a record, permission or required service cannot be verified.
+6. Bind each verified ZIP to one immutable, explicitly curated release manifest. A replacement cannot alter an issued manifest or expand entitlement without authorization. Verify the replacement before activation and supersession; preserve audit history.
+7. Reserve a limited download allowance atomically for an expiring unpredictable lease bound to the client, session/grant, release and immutable archive. Authorized HEAD and Range requests may reuse the lease, with a 24-hour default resume window capped by release authorization and expiry. Check revocation, expiry and authorization on each request; do not use browser fingerprints or cumulative bytes as authority. Deny by default if a required record or capability cannot be verified.
 
 ## Money and secrets
 
