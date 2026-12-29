@@ -138,7 +138,7 @@ final class Schema {
 	 * @throws RuntimeException Unexpected option name.
 	 */
 	private static function state( Database $db ): array {
-		$rows = $db->rows(
+		$rows  = $db->rows(
 			'SELECT option_name,option_value FROM %i WHERE option_name IN (%s,%s)',
 			$db->options,
 			self::VERSION,
