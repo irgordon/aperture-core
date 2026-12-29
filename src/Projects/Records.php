@@ -46,6 +46,82 @@ final readonly class Records {
 	}
 
 	/**
+	 * Remove assignments for a deleted WordPress account.
+	 *
+	 * @param int $user Deleted account ID.
+	 * @throws Throwable Cleanup failed.
+	 */
+	public function remove_deleted_user( int $user ): void {
+		$this->db->acquire();
+		try {
+			Schema::ensure( $this->db );
+			if ( $user < 1 || $this->user_exists( $user ) ) {
+				throw new RuntimeException( 'member' );
+			}
+			$this->db->run( 'START TRANSACTION' );
+			try {
+				$actor   = get_current_user_id();
+				$members = $this->db->prefix . 'project_members';
+				do {
+					$rows = $this->db->rows(
+						'SELECT id,project_id FROM %i WHERE user_id=%d ORDER BY project_id LIMIT 100 FOR UPDATE',
+						$members,
+						$user
+					);
+					foreach ( $rows as $row ) {
+						$project = (int) $row['project_id'];
+						$current = $this->parent_version( 'projects', $row['project_id'] );
+						$version = (int) $current;
+						if ( $project < 1 || (string) $project !== $row['project_id'] || $version < 1 || (string) $version !== $current || PHP_INT_MAX === $version ) {
+							throw new RuntimeException( 'member' );
+						}
+						$key     = 'deleted_user:' . $row['id'];
+						$request = substr( hash( 'sha256', $key ), 0, 32 );
+						$digest  = hash( 'sha256', $key . ':' . $user . ':' . $project . ':' . $version );
+						$audit   = new Audit( $this->db, $actor, 'member.removed', $request, $digest );
+						$this->remove_member( $project, $user, $version + 1, $audit );
+					}
+				} while ( 100 === count( $rows ) );
+				$this->db->run( 'COMMIT' );
+			} catch ( Throwable $failure ) {
+				$this->db->run( 'ROLLBACK' );
+				throw $failure;
+			}
+		} finally {
+			$this->db->release();
+		}
+	}
+
+	/**
+	 * Check the persisted WordPress account under the writer lock.
+	 *
+	 * @param int $user Account ID.
+	 * @throws RuntimeException Unavailable WordPress connection.
+	 */
+	private function user_exists( int $user ): bool {
+		global $wpdb;
+		if ( ! $wpdb instanceof \wpdb ) {
+			throw new RuntimeException( 'connection' );
+		}
+		return (bool) $this->db->rows( 'SELECT ID FROM %i WHERE ID=%d', $wpdb->users, $user );
+	}
+
+	/**
+	 * Remove a member and record the project revision.
+	 *
+	 * @param int   $project Project ID.
+	 * @param int   $user Account ID.
+	 * @param int   $version Result version.
+	 * @param Audit $audit Request receipt.
+	 * @return array{subject_id:int,project_id:int,version:int}
+	 */
+	private function remove_member( int $project, int $user, int $version, Audit $audit ): array {
+		$this->db->change( 'DELETE FROM %i WHERE project_id=%d AND user_id=%d', $this->db->prefix . 'project_members', $project, $user );
+		$this->db->change( 'UPDATE %i SET version=version+1,updated_at=UTC_TIMESTAMP() WHERE id=%d', $this->db->prefix . 'projects', $project );
+		return $audit->append( $user, $project, $version );
+	}
+
+	/**
 	 * Dispatch under the writer lock.
 	 *
 	 * @param Change $change Submitted operation.
@@ -159,7 +235,7 @@ final readonly class Records {
 				);
 				return $audit->append( $project, $project, $version );
 			case 'member.assigned':
-				if ( get_current_user_id() === $user || ! get_userdata( $user ) || ! user_can( $user, 'aperture_manage_projects' ) ) {
+				if ( get_current_user_id() === $user || ! $this->user_exists( $user ) || ! get_userdata( $user ) || ! user_can( $user, 'aperture_manage_projects' ) ) {
 					throw new RuntimeException( 'member' );
 				}
 				$this->db->change(
@@ -170,8 +246,7 @@ final readonly class Records {
 				);
 				break;
 			case 'member.removed':
-				$this->db->change( 'DELETE FROM %i WHERE project_id=%d AND user_id=%d', $members, $project, $user );
-				break;
+				return $this->remove_member( $project, $user, $version, $audit );
 			default:
 				throw new RuntimeException( 'input' );
 		}
