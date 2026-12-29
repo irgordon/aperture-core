@@ -57,3 +57,4 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0014 kickoff addendum](../adr/0014-kickoff-addendum.md) | v0.3.0 baseline, entry gates and changelog convention |
 | [0014 reference evidence addendum](../adr/0014-reference-evidence-addendum.md) | Host containment criteria and bounded reference-export decoder |
 | [0015](../adr/0015-storage-upload-protocol.md) | Private storage interface, upload protocol, deferred evidence and v0.3.0 verification |
+| [0015 implementation addendum](../adr/0015-implementation-addendum.md) | Local provider, handle identity, guarded deletion and error contract |

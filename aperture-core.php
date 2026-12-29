@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Aperture Core
  * Description: Manage studio clients, draft projects and staff assignments in WordPress.
- * Version: 0.2.7
+ * Version: 0.3.0
  * License: BSD-3-Clause
  * License URI: https://opensource.org/license/bsd-3-clause
  * Requires at least: 7.2
@@ -110,6 +110,10 @@ function aperture_start(): void {
 register_activation_hook( __FILE__, __NAMESPACE__ . '\\aperture_activate' );
 
 if ( '' === aperture_requirement() ) {
+	require_once __DIR__ . '/src/Storage/Provider.php';
+	require_once __DIR__ . '/src/Storage/Storage_Error.php';
+	require_once __DIR__ . '/src/Storage/File_Identity.php';
+	require_once __DIR__ . '/src/Storage/Local.php';
 	require_once __DIR__ . '/src/Projects/Access.php';
 	require_once __DIR__ . '/src/Projects/FieldError.php';
 	require_once __DIR__ . '/src/Projects/Change.php';
