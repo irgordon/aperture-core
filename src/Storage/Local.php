@@ -15,7 +15,7 @@ use Throwable;
  * Operate only on a reviewed private local filesystem.
  *
  * @phpstan-import-type Approval from Provider
- * @phpstan-type Host array{site:string,revision:string,uid:int,group:?int,wordpress:string,content:string,uploads:string,served:list<string>,trusted:bool}
+ * @phpstan-type Host array{site:string,revision:string,uid:int,group:?int,core:string,content:string,uploads:string,served:list<string>,trusted:bool}
  */
 final class Local implements Provider {
 	/**
@@ -40,6 +40,7 @@ final class Local implements Provider {
 	 * @throws Storage_Error Unsafe or failed operation.
 	 */
 	private static function native( callable $operation ) {
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- ADR 0014 filesystem warnings disclose paths. Restore the handler in finally.
 		set_error_handler( static fn(): bool => true, E_WARNING | E_NOTICE );
 		try {
 			return $operation();
@@ -73,10 +74,12 @@ final class Local implements Provider {
 	 *
 	 * @param array $approval Validated site and host binding.
 	 * @phpstan-param Approval $approval
+	 * @throws Storage_Error Unapproved host.
 	 */
 	public function verify_root( array $approval ): void {
 		$host = ( $this->host )();
 		if ( $approval !== $this->approval || ! $host['trusted'] || ! $host['served']
+			|| ( function_exists( 'posix_geteuid' ) && posix_geteuid() !== $host['uid'] )
 			|| '' === $host['site'] || '' === $host['revision'] || 0 >= $host['uid']
 			|| $host['site'] !== $approval['site'] || $host['revision'] !== $approval['revision']
 			|| $host['uid'] !== $approval['uid'] || $host['group'] !== $approval['group']
@@ -103,7 +106,7 @@ final class Local implements Provider {
 		if ( $real !== $root || hash( 'sha256', $real ) !== $this->approval['root_id'] ) {
 			throw new Storage_Error( 'root_changed' );
 		}
-		$trees = array_merge( $host['served'], array( $host['wordpress'], $host['content'], $host['uploads'] ) );
+		$trees = array_merge( $host['served'], array( $host['core'], $host['content'], $host['uploads'] ) );
 		if ( defined( 'ABSPATH' ) ) {
 			$trees[] = ABSPATH;
 		}
@@ -139,6 +142,7 @@ final class Local implements Provider {
 		if ( $stat['uid'] !== $host['uid'] || ( null !== $host['group'] && $stat['gid'] !== $host['group'] ) ) {
 			throw new Storage_Error( 'root_unsafe' );
 		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- ADR 0014 checks the local worker's effective access.
 		if ( ! is_writable( $real ) || ! is_readable( $real ) || ! is_executable( $real ) ) {
 			throw new Storage_Error( 'root_unwritable' );
 		}
@@ -229,9 +233,9 @@ final class Local implements Provider {
 	 * Hold one checked handle through an entire operation.
 	 *
 	 * @template T
-	 * @param string                           $key       Object key.
-	 * @param File_Identity|null               $saved     Structural identity.
-	 * @param string                           $mode      Native open mode.
+	 * @param string                             $key       Object key.
+	 * @param File_Identity|null                 $saved     Structural identity.
+	 * @param string                             $mode      Native open mode.
 	 * @param callable(resource,File_Identity):T $operation Locked work.
 	 * @return T
 	 * @throws Storage_Error Failed or contended operation.
@@ -339,9 +343,13 @@ final class Local implements Provider {
 	 * @param int           $offset   Starting byte.
 	 * @param resource      $stream   Verified chunk input.
 	 * @param int           $length   Exact byte count.
+	 * @throws Storage_Error Invalid or uncertain append.
 	 */
 	public function append( string $key, File_Identity $identity, int $offset, $stream, int $length ): File_Identity {
-		if ( ! is_resource( $stream ) || 1 > $length || 5000000 < $length || 0 > $offset || $offset > 200000000 - $length ) {
+		if ( ! is_resource( $stream ) || 'stream' !== get_resource_type( $stream ) ) {
+			throw new Storage_Error( 'io_failure' );
+		}
+		if ( 1 > $length || 5000000 < $length || 0 > $offset || $offset > 200000000 - $length ) {
 			throw new Storage_Error( 'offset_mismatch' );
 		}
 		return $this->locked(
@@ -465,8 +473,12 @@ final class Local implements Provider {
 	 * @param File_Identity $identity          Expected private object.
 	 * @param callable      $eligibility_check Check current session and variant references.
 	 * @phpstan-param callable():bool $eligibility_check
+	 * @throws Storage_Error Unverified cleanup.
 	 */
 	public function delete_uncommitted( string $key, File_Identity $identity, callable $eligibility_check ): bool {
+		if ( $identity->key !== $key || $identity->root_id !== $this->approval['root_id'] ) {
+			throw new Storage_Error( 'identity_mismatch' );
+		}
 		$checked = false;
 		try {
 			return $this->locked(
