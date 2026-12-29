@@ -53,7 +53,7 @@ def main():
         with ZipFile(candidate) as package:
             require(package.testzip() is None, "Corrupt ZIP member")
             root = "aperture-core/"
-            expected = {root + "LICENSE", root + "aperture-core.php"}
+            expected = {root + "src/Upload/upload.js", root + "LICENSE", root + "aperture-core.php"}
             expected.update(root + path.relative_to(ROOT).as_posix() for path in (ROOT / "src").rglob("*.php"))
             require(sorted(package.namelist()) == sorted(expected), "Runtime file list differs")
             for name in expected:

@@ -27,6 +27,13 @@ RUNTIME = (
     "src/WordPress/Setup.php",
     "src/WordPress/Studio.php",
     "src/WordPress/Admin.php",
+    "src/Upload/Chunk_Plan.php",
+    "src/Upload/Request_Fields.php",
+    "src/Upload/Session_Rules.php",
+    "src/Upload/Host.php",
+    "src/Upload/Sessions.php",
+    "src/Upload/Uploads.php",
+    "src/Upload/upload.js",
 )
 
 
