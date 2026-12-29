@@ -109,6 +109,7 @@ final readonly class Session_Rules {
 	 * @param bool           $busy Whether the caller could not obtain the lock.
 	 * @param bool           $host_ready Caller-established host prerequisites.
 	 * @return array{action:string,status:?int,record_attempts:?int,public_ref:?string}
+	 * @throws RuntimeException Inconsistent snapshot.
 	 */
 	public function completion( Request_Fields $request, int $now, bool $busy, bool $host_ready ): array {
 		if ( $busy ) {
@@ -189,7 +190,8 @@ final readonly class Session_Rules {
 		}
 		$terminal = $this->terminal_action( $now );
 		if ( null !== $terminal ) {
-			return $terminal;
+			// No terminal precedence for cancellation is specified.
+			return 'cancel_or_' . $terminal;
 		}
 		return in_array( $this->state, array( 'receiving', 'validating' ), true ) ? 'cancel' : 'closed';
 	}

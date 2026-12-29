@@ -18,10 +18,11 @@ final readonly class Chunk_Plan {
 	/**
 	 * Store the checked plan.
 	 *
-	 * @param int          $total_bytes Original length.
-	 * @param int          $chunk_bytes Fixed chunk size.
-	 * @param int          $count Number of chunks.
-	 * @param list<string> $digests Ordered binary SHA-256 digests.
+	 * @param int               $total_bytes Original length.
+	 * @param int               $chunk_bytes Fixed chunk size.
+	 * @param int               $count Number of chunks.
+	 * @param array<int,string> $digests Ordered binary SHA-256 digests.
+	 * @phpstan-param list<string> $digests
 	 */
 	private function __construct(
 		public int $total_bytes,

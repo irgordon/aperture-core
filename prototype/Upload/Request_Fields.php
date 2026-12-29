@@ -15,7 +15,7 @@ final readonly class Request_Fields {
 	 * Store checked completion fields.
 	 *
 	 * @param 'seal'|'integrity'|'decode' $expected_step Requested step.
-	 * @param int    $expected_attempts Last observed start count.
+	 * @param int                         $expected_attempts Last observed start count.
 	 */
 	private function __construct(
 		public string $expected_step,
@@ -48,6 +48,15 @@ final readonly class Request_Fields {
 			throw new RuntimeException( 'input' );
 		}
 		return (int) $index;
+	}
+
+	/**
+	 * Check an already-normalized extension against the ADR list only.
+	 *
+	 * @param string $extension Normalized extension, including its dot.
+	 */
+	public static function allowed_extension( string $extension ): bool {
+		return in_array( $extension, array( '.jpg', '.jpeg', '.png', '.tif', '.tiff' ), true );
 	}
 
 	/**
