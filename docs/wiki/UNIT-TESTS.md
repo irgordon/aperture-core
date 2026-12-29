@@ -95,7 +95,7 @@ The [browser walkthrough](../../tests/Integration/studio.py) exercises the actua
 
 ### Isolated upload prototype
 
-[UploadPrototypeTest.php](../../tests/Unit/UploadPrototypeTest.php) reuses the existing PHPUnit suite, loading only the isolated classes. Cases cover the plan ceiling and exact final chunk, empty input, malformed types and manifest, measured chunk replay/conflict, completion field and index checks, one-step completion, stale counts, busy and blocked decisions, exhausted starts, deadlines and cancellation. The fixture uses supplied binary digests, state and time, not a network, database, clock or filesystem. These checks do not establish live replay safety, containment or decoder admission. See the [scope exception](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic).
+[UploadPrototypeTest.php](../../tests/Unit/UploadPrototypeTest.php) reuses the existing PHPUnit suite, loading only the isolated classes. Cases cover the plan ceiling and exact final chunk, empty input, malformed types and hexadecimal manifest, normalized creation metadata, measured chunk replay/conflict, confirmation cursor and deadline refresh, completion field and index checks, one-step completion, stale counts, busy and blocked decisions, exhausted starts, expiry precedence, sealed replay and cancellation. The fixture uses supplied hexadecimal manifests, binary body digests, state and time, not a network, database, clock or filesystem. These checks do not establish live replay safety, containment or decoder admission. See the [scope exception](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic).
 
 ## Reporting the next run
 
