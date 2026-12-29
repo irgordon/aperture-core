@@ -158,6 +158,7 @@ final class Sessions {
 	 * @param array<array-key,mixed> $input JSON fields.
 	 * @return array<string,mixed>
 	 * @throws RuntimeException Invalid or conflicting request.
+	 * @throws \ApertureCore\Storage\Storage_Error Private creation failed.
 	 */
 	public function start( int $project, array $input ): array {
 		$meta = Request_Fields::creation_metadata( $input['request_id'] ?? null, $input['display_name'] ?? null );
@@ -200,7 +201,18 @@ final class Sessions {
 				$plan->total_bytes,
 				gmdate( 'Y-m-d H:i:s', Session_Rules::deadline( time() ) )
 			);
-			$file = $this->host->local->create( $key );
+			try {
+				$file = $this->host->local->create( $key );
+			} catch ( \ApertureCore\Storage\Storage_Error $error ) {
+				$this->db->require_lock();
+				$this->db->change(
+					"DELETE FROM %i WHERE upload_ref=UNHEX(%s) AND storage_key=UNHEX(%s) AND state='receiving' AND next_index=0 AND sealed_device IS NULL AND sealed_inode IS NULL",
+					$this->table,
+					$ref,
+					$key
+				);
+				throw $error;
+			}
 			$this->db->require_lock();
 			$this->db->change( 'UPDATE %i SET sealed_device=%d,sealed_inode=%d WHERE upload_ref=UNHEX(%s) AND sealed_inode IS NULL', $this->table, $file->dev, $file->ino, $ref );
 			return $this->status( $ref ) + array( 'warning' => $warning );

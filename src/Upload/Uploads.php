@@ -143,7 +143,7 @@ final class Uploads {
 			$owner = Setup::access()->can_manage_projects();
 			$ids   = array_map( 'intval', array_column( $projects, 'id' ) );
 			$rows  = $db->rows(
-				"SELECT s.project_id,s.uploader_id,LOWER(HEX(s.upload_ref)) AS ref,s.state,s.total_bytes FROM %i s JOIN %i p ON p.id=s.project_id LEFT JOIN %i m ON s.membership_id=m.id AND m.user_id=%d AND m.project_id=p.id WHERE FIND_IN_SET(p.id,%s) AND s.state IN ('receiving','validating') AND s.expires_at>UTC_TIMESTAMP() AND (%d=1 OR (s.uploader_id=%d AND s.client_id=p.client_id AND m.id IS NOT NULL)) ORDER BY s.id DESC LIMIT 100",
+				"SELECT s.project_id,s.uploader_id,LOWER(HEX(s.upload_ref)) AS ref,IF(s.expires_at<=UTC_TIMESTAMP() AND s.state IN ('receiving','validating'),'expired',s.state) AS state,s.total_bytes FROM %i s JOIN %i p ON p.id=s.project_id LEFT JOIN %i m ON s.membership_id=m.id AND m.user_id=%d AND m.project_id=p.id WHERE FIND_IN_SET(p.id,%s) AND s.reserved_bytes>0 AND (%d=1 OR (s.uploader_id=%d AND s.client_id=p.client_id AND m.id IS NOT NULL)) ORDER BY s.id DESC LIMIT 100",
 				$db->prefix . 'upload_sessions',
 				$db->prefix . 'projects',
 				$db->prefix . 'project_members',
@@ -174,6 +174,11 @@ final class Uploads {
 		if ( ! $profile ) {
 			return;
 		}
+		$labels = array(
+			'receiving'  => __( 'Interrupted upload', 'aperture-core' ),
+			'validating' => __( 'Awaiting validation', 'aperture-core' ),
+			'expired'    => __( 'Expired upload', 'aperture-core' ),
+		);
 		?>
 		<fieldset class="aperture-upload" data-project="<?php echo esc_attr( (string) $project ); ?>" data-actor="<?php echo esc_attr( (string) get_current_user_id() ); ?>"
 			data-base="<?php echo esc_url( rest_url( 'aperture-core/v1/' ) ); ?>" data-nonce="<?php echo esc_attr( wp_create_nonce( 'wp_rest' ) ); ?>"
@@ -195,7 +200,7 @@ final class Uploads {
 			<?php foreach ( $profile['rows'] as $row ) : ?>
 				<?php if ( $project === (int) $row['project_id'] ) : ?>
 					<p data-ref="<?php echo esc_attr( $row['ref'] ); ?>">
-						<?php echo esc_html( 'validating' === $row['state'] ? __( 'Awaiting validation', 'aperture-core' ) : __( 'Interrupted upload', 'aperture-core' ) ); ?>
+						<?php echo esc_html( $labels[ $row['state'] ] ?? __( 'Cleanup pending', 'aperture-core' ) ); ?>
 						<?php echo esc_html( (string) size_format( (int) $row['total_bytes'] ) ); ?>
 						<?php if ( 'receiving' === $row['state'] && get_current_user_id() === (int) $row['uploader_id'] ) : ?>
 							<button type="button" class="button" data-resume><?php esc_html_e( 'Resume', 'aperture-core' ); ?></button>
