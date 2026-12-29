@@ -25,6 +25,7 @@ require_once __DIR__ . '/../../src/Storage/Local.php';
  *
  * @param string   $reason    Expected reason.
  * @param callable $operation Checked operation.
+ * @throws Storage_Error Unexpected refusal.
  * @throws RuntimeException Unexpected result.
  */
 function aperture_refusal( string $reason, callable $operation ): void {
@@ -47,15 +48,15 @@ define( 'APERTURE_PRIVATE_ROOT', $aperture_root );
 umask( 0022 );
 $aperture_stat     = is_dir( $aperture_root ) ? lstat( $aperture_root ) : false;
 $aperture_host     = array(
-	'site'      => 'test',
-	'revision'  => 'one',
-	'uid'       => posix_geteuid(),
-	'group'     => null,
-	'core'      => __DIR__,
-	'content'   => __DIR__,
-	'uploads'   => __DIR__,
-	'served'    => array( __DIR__ ),
-	'trusted'   => true,
+	'site'     => 'test',
+	'revision' => 'one',
+	'uid'      => posix_geteuid(),
+	'group'    => null,
+	'core'     => __DIR__,
+	'content'  => __DIR__,
+	'uploads'  => __DIR__,
+	'served'   => array( __DIR__ ),
+	'trusted'  => true,
 );
 $aperture_approval = array(
 	'site'     => 'test',
