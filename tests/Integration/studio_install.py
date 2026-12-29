@@ -11,6 +11,7 @@ from lab import Site, execute, background, wait_ready
 parser=argparse.ArgumentParser(description="Disposable Studio installation and HTTP lifecycle regression")
 parser.add_argument('--wordpress',type=Path,required=True,help='Official WordPress 7.2 ZIP')
 parser.add_argument('--db-basedir',type=Path,help='Optional MariaDB basedir')
+parser.add_argument('--unsupported-php',type=Path,help='Optional PHP 8.3 executable for negative checks only')
 args=parser.parse_args()
 source=here.parent.parent/'studio'
 def check(condition, label):
@@ -50,6 +51,15 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         def php(code,*options):return execute('php','-d','sendmail_path=/bin/true',*options,'-r',code,cwd=site.root)
         out=php("define('WP_INSTALLING',true);require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/upgrade.php';wp_install('Test','tester','tester@example.org',false,'','"+pw+"');")
         activation="require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/plugin.php';wp_set_current_user(1);$r=activate_plugin('aperture-core/aperture.php');echo is_wp_error($r)?$r->get_error_message():'ACTIVE';"
+        if args.unsupported_php:
+            def unsupported(code):
+                return execute(str(args.unsupported_php.resolve()),'-r',code,cwd=site.root)
+            check(unsupported('echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')=='8.3','Negative fixture uses PHP 8.3')
+            check('8.4' in unsupported(activation),'WordPress refuses activation on PHP 8.3')
+            runtime = r"require 'wp-load.php';require 'wp-content/plugins/aperture-core/aperture.php';echo implode(' ', \ApertureCore\environment_errors());"
+            check('requires PHP 8.4.0' in unsupported(runtime),'Runtime rejects PHP 8.3 independently of the plugin header')
+        for function in ('imagestring','imagecreatefromjpeg','imagepng'):
+            check('requires GD' in php(activation,'-d','disable_functions='+function),'Unavailable renderer function blocks activation: '+function)
         check(php(activation,'-d','disable_functions=imagejpeg')!='ACTIVE','Missing GD JPEG encoder blocks activation')
         check(site.sql("SHOW TABLES LIKE 'wp_aperture_%'")=='','Codec failure writes no Studio tables')
         # Legacy schema fixture: populated shared tables, exclusive table and version/owner markers.
@@ -103,6 +113,13 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         check(site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_schema_version'")=='1.0.0','Schema marker written')
         check(php("require 'wp-load.php';echo \\ApertureCore\\Schema::inspect_compatibility();")=='current','All nine table definitions and indexes verified')
         check(site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_install_pending'")=='','Pending marker cleared after completion')
+        # Simulate interruption after version persistence and before pending marker removal.
+        site.sql("INSERT INTO wp_options (option_name,option_value,autoload) VALUES ('aperture_core_install_pending','1.0.0','no'),('aperture_core_confirm_uninstall_purge','yes','no')")
+        check(php(hooks)=='PAUSED','Pending marker overrides a matching schema version')
+        purge="require 'wp-load.php';define('WP_UNINSTALL_PLUGIN','aperture-core/aperture.php');require 'wp-content/plugins/aperture-core/uninstall.php';"
+        php(purge)
+        check(len(site.sql("SHOW TABLES LIKE 'wp_aperture_%'").splitlines())==9 and site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_install_pending'")=='1.0.0','Pending install blocks purge and preserves marker')
+        site.sql("DELETE FROM wp_options WHERE option_name IN ('aperture_core_install_pending','aperture_core_confirm_uninstall_purge')")
         # Remove one required unique index and ensure boot and activation fail closed.
         site.sql("ALTER TABLE wp_aperture_approvals DROP INDEX uniq_proj_rev")
         check(php(hooks)=='PAUSED','Drifted index prevents active runtime registration')
@@ -190,4 +207,16 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         php("require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/plugin.php';deactivate_plugins('aperture-core/aperture.php');")
         check(php(activation)=='ACTIVE','Repeat activation succeeds')
         check(studio_rows()==prior,'Repeat activation preserves populated business records')
+        # Exercise purge only on the disposable site, after the full lifecycle.
+        site.sql("INSERT INTO wp_options (option_name,option_value,autoload) VALUES ('aperture_core_confirm_uninstall_purge','yes','no')")
+        site.sql("REVOKE DROP ON studio.* FROM 'fixture'@'127.0.0.1'",False)
+        php(purge)
+        check(studio_rows()==prior and site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_schema_version'")=='1.0.0','Denied DROP preserves records and version')
+        site.sql("GRANT DROP ON studio.* TO 'fixture'@'127.0.0.1'",False)
+        originals=site.tmp/'private'/'originals'
+        originals.rename(site.tmp/'originals-backup')
+        originals.symlink_to(old_root/'originals',target_is_directory=True)
+        php(purge)
+        check(site.sql("SHOW TABLES LIKE 'wp_aperture_%'")=='','Confirmed purge removes verified Studio tables')
+        check(sentinel.read_bytes()==b'synthetic legacy media','Purge never follows a linked media directory')
         print('Studio installation and E2E success',flush=True)
