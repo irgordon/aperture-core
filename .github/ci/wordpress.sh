@@ -32,3 +32,12 @@ python3 "$tmp/baseline/scripts/build.py"
 "$tmp/venv/bin/python" -B tests/Integration/lab.py "$tmp/wordpress.zip" \
     --basedir "${APERTURE_DB_BASE:-/usr}" "${options[@]}" \
     --baseline "$tmp/baseline/dist/aperture-core-0.2.3.zip"
+
+# Exercise the immediate predecessor with the same disposable lab.
+mkdir "$tmp/predecessor"
+git archive 9cd673cb43b954b3f1b14516beeedc227ae540c3 LICENSE aperture-core.php src scripts/build.py |
+    tar -x -C "$tmp/predecessor"
+python3 "$tmp/predecessor/scripts/build.py"
+"$tmp/venv/bin/python" -B tests/Integration/lab.py "$tmp/wordpress.zip" \
+    --basedir "${APERTURE_DB_BASE:-/usr}" "${options[@]}" \
+    --baseline "$tmp/predecessor/dist/aperture-core-0.2.6.zip"
