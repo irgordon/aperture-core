@@ -162,7 +162,7 @@ The following classes are outside `src/` and the package. They are not WordPress
 | File and methods | Values |
 | --- | --- |
 | [Chunk_Plan](../../prototype/Upload/Chunk_Plan.php) · `parse()`, `offset()`, `length()`, `accepted_bytes()`, `same_as()`, `chunk()` | Check the fixed plan against passed-in limits and decoded binary digests; derive progress and classify measured chunks as append, replay, gap or mismatch. |
-| [Request_Fields](../../prototype/Upload/Request_Fields.php) · `completion()`, `chunk_index()`, `creation_metadata()` | Check typed step/count, canonical zero-based path index and presence of creation metadata fields. No transport or normalization. |
+| [Request_Fields](../../prototype/Upload/Request_Fields.php) · `completion()`, `chunk_index()`, `allowed_extension()`, `creation_metadata()` | Check typed step/count, canonical zero-based path index and presence of creation metadata fields, and the allowed normalized extension. No transport or normalization. |
 | [Session_Rules](../../prototype/Upload/Session_Rules.php) · `deadline()`, `chunk()`, `terminal_action()`, `completion()`, `after_success()`, `cancellation()` | Classify a supplied snapshot and project a successful seal or step advancement. A work decision never performs work or records an attempt; the future caller must establish authority, locks and durable state. |
 
 [Back to the wiki](readme.md)
