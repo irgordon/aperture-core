@@ -119,6 +119,18 @@ final class Database extends wpdb {
 		}
 	}
 
+	/**
+	 * Verify ownership on the current connection.
+	 *
+	 * @throws RuntimeException Lost writer lock.
+	 */
+	public function require_lock(): void {
+		$rows = $this->rows( 'SELECT IS_USED_LOCK(%s) = CONNECTION_ID() AS owned', $this->lock_name );
+		if ( '1' !== ( $rows[0]['owned'] ?? '' ) ) {
+			throw new RuntimeException( 'busy' );
+		}
+	}
+
 	/** Release the writer lock. */
 	public function release(): void {
 		$this->run( 'SELECT RELEASE_LOCK(%s)', $this->lock_name );

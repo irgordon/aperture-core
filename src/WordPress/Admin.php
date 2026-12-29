@@ -32,12 +32,30 @@ final class Admin {
 			add_action( 'admin_post_aperture_retry', array( self::class, 'retry' ) );
 		}
 		try {
-			$db     = new Database();
-			$page   = filter_input( INPUT_GET, 'page', FILTER_UNSAFE_RAW );
-			$studio = is_string( $page ) && str_starts_with( $page, 'aperture-core' );
-			if ( $studio || '1' !== get_option( 'aperture_schema_version' ) || 'claimed' !== get_option( Setup::STATE ) ) {
+			$db      = new Database();
+			$page    = filter_input( INPUT_GET, 'page', FILTER_UNSAFE_RAW );
+			$studio  = is_string( $page ) && str_starts_with( $page, 'aperture-core' );
+			$version = get_option( 'aperture_schema_version' );
+			if ( $studio || ! in_array( $version, array( '1', '2' ), true ) || false !== get_option( 'aperture_schema_upgrade', false ) || 'claimed' !== get_option( Setup::STATE ) ) {
 				Schema::ensure( $db );
 				self::$charset = $db->charset;
+			}
+			if ( $install && '1' === $version ) {
+				add_action(
+					'admin_notices',
+					static function () {
+						?>
+						<div class="notice notice-info">
+							<p><?php esc_html_e( 'Back up the site and verify the restore before upgrading the studio database. You can keep working until you upgrade.', 'aperture-core' ); ?></p>
+							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+								<input type="hidden" name="action" value="aperture_retry">
+								<?php wp_nonce_field( 'aperture_retry' ); ?>
+								<?php submit_button( __( 'Upgrade studio database', 'aperture-core' ), 'secondary' ); ?>
+							</form>
+						</div>
+						<?php
+					}
+				);
 			}
 			if ( $install && ! Setup::owner_id( $db ) && ! Setup::can_designate() ) {
 				throw new RuntimeException( 'owner' );
