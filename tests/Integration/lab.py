@@ -232,6 +232,7 @@ class Site:
         client.locator("button").click()
         check(label in owner.locator("#wpbody-content").inner_text(), "Client round trip for selected character set")
         self.pages(owner, staff)
+        self.deleted_helper()
         self.snapshot(owner, staff)
 
     def pages(self, owner, staff):
@@ -279,6 +280,33 @@ class Site:
         self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "
                  "SELECT 20,ID,UTC_TIMESTAMP() FROM wp_users WHERE user_login='assistantuser'")
         self.visibility(owner, staff)
+
+    def deleted_helper(self):
+        self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "
+                 "SELECT id,204,UTC_TIMESTAMP() FROM wp_aperture_projects ORDER BY id LIMIT 2")
+        before = self.sql("SELECT p.id,p.version FROM wp_aperture_projects p JOIN wp_aperture_project_members m "
+                          "ON p.id=m.project_id WHERE m.user_id=204 ORDER BY p.id")
+        projects = [tuple(map(int, row.split("\t"))) for row in before.splitlines()]
+        check(len(projects) == 2, "Deleted helper fixture has two assigned projects")
+        actor = int(self.sql("SELECT ID FROM wp_users WHERE user_login='anotheradmin'"))
+        execute("php", "-r", "require 'wp-load.php'; require_once ABSPATH . 'wp-admin/includes/user.php'; "
+                f"wp_set_current_user({actor}); "
+                "if (is_admin() || !current_user_can('delete_user', 204) || !wp_delete_user(204)) { exit(1); }",
+                cwd=self.root)
+        receipts = self.sql("SELECT project_id,result_version,actor_user_id,reason,HEX(request_id) "
+                            "FROM wp_aperture_audit_events WHERE action='member.removed' AND subject_id=204 "
+                            "ORDER BY project_id")
+        rows = [row.split("\t") for row in receipts.splitlines()]
+        versions = self.sql("SELECT id,version FROM wp_aperture_projects WHERE id IN "
+                            f"({','.join(str(project) for project, _ in projects)}) ORDER BY id")
+        expected = [(project, version + 1) for project, version in projects]
+        check(self.sql("SELECT COUNT(*) FROM wp_users WHERE ID=204") == "0" and
+              self.sql("SELECT COUNT(*) FROM wp_aperture_project_members WHERE user_id=204") == "0" and
+              [tuple(map(int, row.split("\t"))) for row in versions.splitlines()] == expected and
+              [row[:4] for row in rows] == [[str(project), str(version), str(actor), "assignment.changed"]
+                                            for project, version in expected] and
+              len({row[4] for row in rows}) == 2,
+              "Non-admin deletion removes both assignments and commits distinct project receipts")
 
     def visibility(self, owner, staff):
         owner.goto(SETTINGS)

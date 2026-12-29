@@ -87,6 +87,10 @@ The fixture activates the plugin. A wrong starting configuration, a prior instal
 - [verify-charset.php](../../tests/Integration/verify-charset.php) runs in a bootstrapped local CLI site. `$aperture_db` is the studio database session. `$aperture_tables` holds five collation results for the four studio tables and the WordPress options table. Use this comparison only on a fresh site created under the same settings.
 - [studio.py](../../tests/Integration/studio.py) drives the browser on a disposable loopback site. Browser assertions are separate from unit assertions.
 
+### Deleted WordPress accounts
+
+The existing [database lab](../../tests/Integration/lab.py) assigns an existing synthetic helper to two projects, calls WordPress account deletion from a non-admin request as another administrator, and checks account absence, both assignment removals, both project version increments, and two distinct `member.removed` receipts attributed to that administrator. This adds one integration scenario and no PHPUnit cases. See the [assignment cleanup addendum](../adr/0004-assignment-cleanup-addendum.md).
+
 ### Studio onboarding
 
 Keep fresh installation and in-place replacement counts separate from the PHP unit suite. Record the exact build, environment, failures and skips in the [release addendum](../adr/0009-release-addendum.md).

@@ -39,6 +39,7 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0003](../adr/0003-staff-role.md) | Preserve staff role edits and report differences |
 | [0004](../adr/0004-schema.md) | Schema 1, owner recovery and historical acceptance |
 | [0004 addendum](../adr/0004-encoding-addendum.md) | Database encoding and activation checks |
+| [0004 assignment cleanup addendum](../adr/0004-assignment-cleanup-addendum.md) | Deleted WordPress accounts and project assignment cleanup in 0.2.6 |
 | [0005](../adr/0005-source-and-documentation.md) | Source licensing and where to maintain explanations and evidence |
 | [0006](../adr/0006-private-uploads.md) | Private uploads and validation for 0.3.0, design approval only |
 | [0007](../adr/0007-wordpress-minimum.md) | WordPress 7.2 minimum for 0.2.1 |

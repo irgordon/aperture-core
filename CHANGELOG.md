@@ -2,6 +2,10 @@
 
 Version history. See the [decision records](docs/wiki/readme.md#decision-records) for architectural decisions, engineering details and verification evidence.
 
+## 0.2.6 · December 28, 2026
+
+- Remove project assignments when a WordPress account is deleted and record the removals in Activity.
+
 ## 0.2.5 · December 28, 2026
 
 - Clients, Studio Settings and Activity now explain database read failures, as Projects does.
