@@ -325,6 +325,17 @@ class Site:
         profile = self.tmp / "transfer.php"
         sample = (self.root / "wp-content/themes/ipsum/screenshot.jpg").read_bytes()
         chunk = len(sample) // 3
+        policy = self.tmp / "policy.xml"
+        shutil.copy(HERE / "jpeg-policy.xml", policy)
+
+        def tick(hook="aperture_validate_uploads"):
+            # The browser lab disables automatic dispatch. Run the saved event as an anonymous worker.
+            execute("php", "-d", "memory_limit=512M", "-r",
+                    "define('DOING_CRON',true);require 'wp-load.php';"
+                    "$job=wp_get_scheduled_event($argv[1]);if(!$job){exit(2);}"
+                    "wp_unschedule_event($job->timestamp,$job->hook,$job->args);"
+                    "do_action_ref_array($job->hook,$job->args);", hook,
+                    cwd=self.root, env={**os.environ, "MAGICK_CONFIGURE_PATH": str(self.tmp)})
         with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
             root = Path(directory)
             pin = root.stat()
@@ -332,6 +343,7 @@ class Site:
 header('X-Aperture-Transfer: configured');
 define('APERTURE_PRIVATE_ROOT','{root}');
 define('APERTURE_UPLOAD_LAB', [
+    'jpeg_policy'=>'{hashlib.sha256(policy.read_bytes()).hexdigest()}',
     'trusted'=>true, 'served'=>['{self.root}'], 'revision'=>'test', 'quota'=>100000000, 'scratch'=>10000000,
     'chunk'=>{chunk}, 'file'=>10000000, 'approval'=>[
         'site'=>WP_SITEURL, 'revision'=>'test', 'uid'=>{os.getuid()}, 'group'=>null,
@@ -418,6 +430,47 @@ add_filter('query', static function ($sql) {
                 row.wait_for(state="detached")
                 check(not obj.exists() and self.sql("SELECT state,reserved_bytes FROM wp_aperture_upload_sessions").split()
                       == ["expired", "0"], "Cancellation reclaims the expired reservation without changing its outcome")
+
+                def upload(name, contents):
+                    panel.locator("input").set_input_files({**data, "name": name, "buffer": contents})
+                    with owner.expect_response("**/complete") as sealed:
+                        panel.locator("[data-start]").click()
+                    check(sealed.value.status == 202, name + " sealed for validation")
+                    return sealed.value.json()["ref"]
+
+                good = upload("studio.jpg", sample)
+                tick()
+                check(self.sql("SELECT validation_step FROM wp_aperture_upload_sessions WHERE state='validating'")
+                      == "decode" and self.sql("SELECT COUNT(*) FROM wp_aperture_images") == "0",
+                      "Integrity alone leaves the JPEG pending")
+                tick()
+                accepted = panel.locator(f'[data-ref="{good}"]')
+                accepted.get_by_text("Accepted", exact=True).wait_for(timeout=20000)
+                replay = owner.request.post(url.replace(ref, good) + "/complete",
+                                            headers={"X-WP-Nonce": headers["X-WP-Nonce"]},
+                                            data={"expected_step": "seal", "expected_attempts": 0})
+                check(replay.status == 200 and replay.json()["public_ref"] ==
+                      self.sql("SELECT LOWER(HEX(public_ref)) FROM wp_aperture_images")
+                      and "Accepted" in accepted.inner_text() and "studio.jpg" in accepted.inner_text()
+                      and not accepted.locator("[data-cancel]").count()
+                      and self.sql("SELECT LOWER(HEX(sha256)) FROM wp_aperture_variants WHERE status='ready'")
+                      == hashlib.sha256(sample).hexdigest()
+                      and self.sql("SELECT COUNT(*) FROM wp_aperture_audit_events WHERE action='image.committed'") == "1",
+                      "Projects shows the decoded original and its single receipt")
+                bad = upload("broken.jpg", sample[:-2])
+                tick()
+                owner.reload()
+                check("Rejected" in panel.locator(f'[data-ref="{bad}"]').inner_text()
+                      and self.sql("SELECT COUNT(*) FROM wp_aperture_images") == "1",
+                      "A truncated JPEG is rejected without creating another image")
+                stale = upload("abandoned.jpg", sample)
+                self.sql("UPDATE wp_aperture_upload_sessions SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE "
+                         "WHERE state='validating'")
+                tick("aperture_cleanup_uploads")
+                saved, = root.iterdir()
+                check(saved.read_bytes() == sample and self.sql("SELECT SUM(reserved_bytes) FROM wp_aperture_upload_sessions")
+                      == "0" and self.sql(f"SELECT state FROM wp_aperture_upload_sessions WHERE upload_ref=UNHEX('{stale}')")
+                      == "expired", "Daily cleanup releases expired bytes and keeps the accepted original")
             finally:
                 profile.unlink()
                 owner.goto(PROJECTS)
