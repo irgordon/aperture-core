@@ -3,7 +3,9 @@
 **Product:** Aperture Core  
 **Development track:** `development/studio`  
 **Scope:** Single-studio production release  
-**Date:** 2026-12-29
+**Approval:** Final owner approval for the P0–P5 roadmap, 2026-12-29
+
+This roadmap governs development on `development/studio`. Each phase requires evidence that its exit criteria are met. Production release and deployment require separate owner authorization.
 
 ## 1. Product objective
 
@@ -80,13 +82,17 @@ Publishing a portfolio photograph MUST NOT expose private originals, proofs, del
 
 ### P0 — Core integrity and security
 
-- Enforce platform requirements and verify the host environment early.
-- Provide reliable activation, reactivation, schema validation and safe uninstall.
-- Protect client and project data from incompatible, interrupted or unauthorized operations.
-- Enforce project ownership, role-based capabilities, session/grant binding, HTTPS and CSRF protection.
-- Make approvals, owner claims, releases and download allowances concurrency-safe.
-- Ensure failed operations do not leave inconsistent records or exposed files.
-- Automate installation, authorization and proof-to-delivery regression tests.
+Complete these increments in order. Run the proof-to-delivery regression suite after each increment.
+
+| Increment | Required outcome |
+| --- | --- |
+| P0.01 — Installation and schema integrity | Enforce platform requirements. Verify clean activation and reactivation with populated records. Pause safely on incompatible or incomplete schemas and preserve data on ordinary uninstall. |
+| P0.02 — Authorization and client access | Enforce project assignments and role permissions. Bind each client session to the correct project and grant. Require HTTPS and protect state changes against CSRF. Deny access across projects and after revocation. |
+| P0.03 — Transactions and cleanup | Prevent duplicate approvals, owner claims, releases and download charges under concurrent requests. Clean up incomplete uploads and archives without losing valid records or exposing private files. |
+
+Start a read-only inspection of the target host during P0. Record unverified capabilities as UNKNOWN in the host evidence. Before P1.1, document the host constraints and resolve any that block the visual upload and preview workflow.
+
+Automate installation, authorization and proof-to-delivery regression tests.
 
 **Exit:** A disposable WordPress installation activates safely, preserves populated data, completes the core client workflow, and denies unauthorized, concurrent or invalid operations as specified.
 
