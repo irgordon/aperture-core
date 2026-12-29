@@ -47,6 +47,7 @@ if ( 'local' === wp_get_environment_type() && defined( 'APERTURE_TEST_LAB' ) && 
 	$aperture_counts      = array( 0, 0, 0 );
 	$aperture_start       = microtime( true );
 	$aperture_failed_read = match ( filter_input( INPUT_GET, 'aperture_lab_fail_read', FILTER_UNSAFE_RAW ) ) {
+		'finalize' => "DELETE FROM `wp_options` WHERE option_name='aperture_schema_upgrade'",
 		'clients'  => 'SELECT id,name,email,version FROM ',
 		'history'  => 'SELECT id,created_at,actor_user_id,action,subject_id,project_id FROM ',
 		'settings' => "WHERE option_name = 'aperture_studio'",

@@ -25,8 +25,8 @@ if ( null !== get_option( 'aperture_schema_version', null ) || in_array( $apertu
 }
 
 $aperture_result = activate_plugin( $aperture_plugin );
-if ( is_wp_error( $aperture_result ) || ! is_plugin_active( $aperture_plugin ) || '1' !== get_option( 'aperture_schema_version' ) ) {
-	throw new RuntimeException( 'Activation did not complete schema 1.' );
+if ( is_wp_error( $aperture_result ) || ! is_plugin_active( $aperture_plugin ) || '2' !== get_option( 'aperture_schema_version' ) ) {
+	throw new RuntimeException( 'Activation did not complete schema 2.' );
 }
 
 require __DIR__ . '/verify-charset.php';
