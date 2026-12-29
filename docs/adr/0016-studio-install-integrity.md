@@ -10,7 +10,7 @@ Use a read-only compatibility inspection on activation, plugins_loaded, Health a
 
 A fresh install holds a site-specific database lock and writes a pending marker before DDL. The fixed schema manifest defines both creation and verification. The nine InnoDB tables are verified before settings and version are persisted. Clear the pending marker only after successful completion. An interruption is a deliberate fail-closed condition: preserve all state for an operator-directed recovery rather than assuming incomplete tables are safe. There is no automatic recovery, legacy migration, or destructive cleanup in this increment. A failed table creation leaves the version unset. A failure clearing the pending marker after version persistence still pauses runtime.
 
-Allow PHP 8.3 and later, matching the repository. GD JPEG/PNG codecs are required because the existing renderer uses GD for those formats. Imagick TIFF/JPEG support is optional; TIFF is refused when unavailable. Fileinfo and ZipArchive are required. No upload, pixel or archive budget changes. The Health status uses the same checks.
+Require PHP 8.4.0 or later for Studio. PHP 8.3 and earlier are explicitly unsupported; activation and runtime must refuse them. The owner superseded the original 8.3 floor on 2026-12-29. GD JPEG/PNG codecs are required because the existing renderer uses GD for those formats. Imagick TIFF/JPEG support is optional; TIFF is refused when unavailable. Fileinfo and ZipArchive are required. No upload, pixel or archive budget changes. The Health status uses the same checks.
 
 Security gates: SEC-003, SEC-014, SEC-018; preserve stored data and the existing proof-to-delivery behavior. Uncached database metadata inspection is intentional; measure its hosting cost in a later increment. No production deployment, migration, source publication, or destructive data operation is authorized.
 
@@ -27,7 +27,7 @@ Do not introduce work from later stages into this increment. Keep maximum PHPSta
 
 ## Verification
 
-Run with disposable loopback MariaDB, PHP 8.3 or 8.4, WordPress 7.2 ZIP (SHA-256 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7), existing integration lab dependencies and synthetic fixtures only.
+Run with disposable loopback MariaDB, PHP 8.4 or newer, WordPress 7.2 ZIP (SHA-256 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7), existing integration lab dependencies and synthetic fixtures only.
 
 The HTTP test runner uses Python test-environment packages httpx 0.28.1, lxml 6.1.1, Pillow 13.0.0, numpy 2.3.5, playwright 1.62.0. These are not plugin dependencies. No Composer dependency or workflow changes; use a disposable already-provisioned environment. Formal hosted CI integration remains stage 04.
 
@@ -35,16 +35,18 @@ The HTTP test runner uses Python test-environment packages httpx 0.28.1, lxml 6.
 python tests/Integration/studio_install.py --wordpress /path/to/wordpress-7.2.zip
 # For a separately extracted MariaDB installation, specify --db-basedir /path/to/usr.
 find studio -name '*.php' -exec php -l '{}' \;
-vendor/bin/phpcs --standard=docs/engineering/phpcs.xml studio
-vendor/bin/phpstan analyse --no-progress --error-format=json studio
+vendor/bin/phpcs --standard=docs/engineering/studio-phpcs.xml studio
+vendor/bin/phpstan analyse --configuration=docs/engineering/studio-phpstan.neon --no-progress --error-format=json studio
 ```
 
-The root PHPStan config sets max, phpVersion 80300, and WordPress stubs; passing the path selects Studio. Local analysis used the same settings with explicit Studio and stub paths. Local syntax and JavaScript syntax checks are separate. Test runner uses HTTP forms and direct SQL assertions, not browser UI interaction. It uses WordPress activation API with unchanged candidate source files, not dashboard ZIP installation.
+The Studio PHPStan profile sets max, phpVersion 80400, and WordPress stubs. The historical local analysis used the former 80300 target with explicit Studio and stub paths. Local syntax and JavaScript syntax checks are separate. Test runner uses HTTP forms and direct SQL assertions, not browser UI interaction. It uses WordPress activation API with unchanged candidate source files, not dashboard ZIP installation.
 
-### Local evidence
+The Studio-specific development profiles target PHP 8.4, with maximum PHPStan and the same PHPCS sniffs. Legacy root tooling remains isolated; the hosted Studio CI and Composer alignment belong to stage 04. Test the minimum supported runtime natively and confirm rejection below it.
+
+### Historical local evidence (9b6043f, before the PHP floor revision)
 
 - Native PHP 8.4.27, WordPress 7.2, MariaDB 11.8.9: 48 passing assertions.
-- PHP 8.3 native execution: UNKNOWN, not installed in this executor. Must run before declaring compatibility verified.
+- PHP 8.3 native execution was unavailable. This compatibility gate is now retired; negative rejection and fresh PHP 8.4+ regression evidence are required for the revised candidate.
 - PHPCS: zero errors, 234 warnings (baseline 2 errors, 222 warnings). Warnings still open. Schema metadata uses intentional direct uncached queries; no ruleset changes.
 - PHPStan maximum: 1,108 findings (baseline 1,115); FAIL. Full remediation remains stage 04. No baseline suppression was introduced.
 - No changes to root v0.3.0 runtime or CI. No live customer data or mail.
@@ -123,7 +125,7 @@ The root PHPStan config sets max, phpVersion 80300, and WordPress stubs; passing
 - PASS Repeat activation succeeds
 - PASS Repeat activation preserves populated business records
 
-### Reviewed runtime blob identities
+### Historical reviewed runtime blob identities
 
 - `studio/aperture.php`: `185f278285415ae4f1aa4d96449d714537ead5e0`
 - `studio/includes/class-admin.php`: `4fb6fd66fbe76b8759ce31620ed372a2ef2c2fd4`
