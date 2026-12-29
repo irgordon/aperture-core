@@ -2,6 +2,17 @@
 
 Version history. See the [decision records](docs/wiki/readme.md#decision-records) for architectural decisions, engineering details and verification evidence.
 
+## Unreleased · Studio
+
+- Require a session-specific form token for verification codes, selections, comments, approvals, downloads and sign-out. Rejected requests leave download allowances intact.
+- Limit each private session to the invitation or delivery link that opened it. A revoked link loses access on the next request. A delivery link opens only its own release.
+- Keep verification codes separate across devices. Resending or locking a code on one device leaves other devices able to finish verification.
+- Correct the count of approvals and payments retained during client erasure.
+- Reopen a valid invitation or release-bound link to start a new session after updating. Studio owners must replace older download links that lack a release ID.
+- Require secure connections for private galleries, downloads and Studio administration.
+- Restrict staff to assigned projects. Reserve setup, payments, settings and restoration of revoked deliveries for the designated studio owner after the initial claim.
+- Reject forms submitted for a different project, proof or release. Reopen the project to refresh an older form.
+
 ## 0.3.0 · December 29, 2026
 
 - Add private local storage and resumable JPEG transfers on configured test sites. Images await validation.
