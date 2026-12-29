@@ -1,0 +1,24 @@
+body {
+	font-family: system-ui, sans-serif;
+	margin: 2rem auto;
+	max-width: 60rem;
+	padding: 0 1rem;
+	line-height: 1.5;
+}
+
+button {
+	padding: 0.5rem 1rem;
+}
+
+img {
+	background: #eee;
+}
+
+figure {
+	margin: 0 0 1rem;
+}
+
+:focus-visible {
+	outline: 3px solid #2271b1;
+	outline-offset: 2px;
+}

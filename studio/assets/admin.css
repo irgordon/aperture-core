@@ -1,0 +1,262 @@
+/**
+ * Aperture Core admin styles.
+ *
+ * Loaded only on Aperture Core admin screens (see Admin::enqueue_admin_assets).
+ * Uses only WordPress core admin colors and typography so the screens match
+ * the default wp-admin look; layout helpers only, no theme overrides.
+ */
+
+/* Setup wizard */
+.aperture-setup-wrap {
+	max-width: 640px;
+	margin: 24px auto 0;
+}
+
+.aperture-steps {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 18px;
+	list-style: none;
+	margin: 16px 0 20px;
+	padding: 0 0 10px;
+	border-bottom: 1px solid #ccd0d4;
+	color: #646970;
+}
+
+.aperture-steps li {
+	padding-bottom: 6px;
+	border-bottom: 3px solid transparent;
+}
+
+.aperture-steps li.is-current {
+	color: #1d2327;
+	font-weight: 600;
+	border-bottom-color: #2271b1;
+}
+
+.aperture-steps li.is-done {
+	color: #008a20;
+}
+
+.aperture-step-num {
+	display: inline-block;
+	min-width: 18px;
+	text-align: center;
+}
+
+.aperture-card {
+	background: #fff;
+	border: 1px solid #ccd0d4;
+	padding: 20px 24px;
+}
+
+.aperture-card h2 {
+	margin-top: 0;
+}
+
+.aperture-step-done {
+	color: #008a20;
+	font-weight: 600;
+}
+
+/* Project summary strip */
+.aperture-summary-strip {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 22px;
+	background: #fff;
+	border: 1px solid #ccd0d4;
+	padding: 12px 16px;
+	margin-bottom: 20px;
+}
+
+.aperture-summary-assign {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.aperture-badge {
+	display: inline-block;
+	border: 1px solid #ccd0d4;
+	border-radius: 2px;
+	background: #f6f7f7;
+	padding: 0 6px;
+}
+
+.aperture-badge-proofing {
+	background: #f0f6fc;
+	border-color: #2271b1;
+	color: #135e96;
+}
+
+.aperture-badge-approved {
+	background: #fcf9e8;
+	border-color: #dba617;
+	color: #996800;
+}
+
+.aperture-badge-released {
+	background: #edfaef;
+	border-color: #008a20;
+	color: #008a20;
+}
+
+.aperture-badge-archived {
+	background: #f6f7f7;
+	color: #646970;
+}
+
+.aperture-tab-badge {
+	font-weight: 400;
+	opacity: 0.75;
+}
+
+/* Release action groups */
+.aperture-action-group {
+	margin-top: 12px;
+}
+
+.aperture-danger-zone {
+	border-top: 1px solid #dcdcde;
+	margin-top: 20px;
+	padding-top: 8px;
+}
+
+/* Searchable avatar user picker (progressive enhancement over <select>) */
+.aperture-picker {
+	position: relative;
+	display: inline-block;
+	min-width: 280px;
+	vertical-align: middle;
+}
+
+.aperture-picker-native-hidden {
+	display: none !important;
+}
+
+/* Trigger mirrors a native wp-admin <select>: same border, radius, text
+   color and height language as core inputs, with a trailing chevron. */
+.aperture-picker-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 240px;
+	max-width: 100%;
+	min-height: 30px;
+	padding: 0 24px 0 8px;
+	position: relative;
+	background: #fff;
+	border: 1px solid #8c8f94;
+	border-radius: 3px;
+	color: #2c3338;
+	font-size: 14px;
+	line-height: 2;
+	cursor: pointer;
+	text-align: left;
+}
+
+.aperture-picker-toggle::after {
+	content: "";
+	position: absolute;
+	right: 8px;
+	top: 50%;
+	width: 0;
+	height: 0;
+	margin-top: -2px;
+	border: 5px solid transparent;
+	border-top-color: #646970;
+	border-bottom: none;
+	pointer-events: none;
+}
+
+.aperture-picker-toggle:hover {
+	border-color: #646970;
+	color: #2c3338;
+}
+
+.aperture-picker-toggle:focus {
+	border-color: #2271b1;
+	box-shadow: 0 0 0 1px #2271b1;
+	outline: 2px solid transparent;
+}
+
+.aperture-picker-toggle img,
+.aperture-picker-item img {
+	border-radius: 50%;
+}
+
+.aperture-picker-avatar-fallback {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background: #dcdcde;
+	color: #50575e;
+	flex: none;
+}
+
+.aperture-picker-avatar-fallback svg {
+	display: block;
+}
+
+.aperture-picker-popover {
+	position: absolute;
+	z-index: 100;
+	top: calc(100% + 4px);
+	left: 0;
+	min-width: 300px;
+	background: #fff;
+	border: 1px solid #ccd0d4;
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.15);
+	padding: 8px;
+}
+
+.aperture-picker-search {
+	width: 100%;
+}
+
+.aperture-picker-list {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	max-height: 240px;
+	overflow-y: auto;
+}
+
+.aperture-picker-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	cursor: pointer;
+}
+
+.aperture-picker-item.is-active {
+	background: #f0f6fc;
+}
+
+.aperture-picker-item-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.aperture-picker-item-meta {
+	color: #646970;
+	font-size: 12px;
+}
+
+.aperture-picker-check {
+	margin-left: auto;
+	color: #2271b1;
+	font-weight: 700;
+	visibility: hidden;
+}
+
+.aperture-picker-item.is-selected .aperture-picker-check {
+	visibility: visible;
+}
