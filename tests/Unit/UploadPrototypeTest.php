@@ -22,22 +22,23 @@ require_once __DIR__ . '/../../prototype/Upload/Session_Rules.php';
 final class UploadPrototypeTest extends TestCase {
 	/** Plan with two full chunks and one short final chunk. */
 	private static function plan(): Chunk_Plan {
-		return Chunk_Plan::parse( 12, 5, array( str_repeat( 'a', 32 ), str_repeat( 'b', 32 ), str_repeat( 'c', 32 ) ), 200000000, 5000000 );
+		return Chunk_Plan::parse( 12, 5, array( str_repeat( 'a', 64 ), str_repeat( 'b', 64 ), str_repeat( 'c', 64 ) ), 200000000, 5000000 );
 	}
 
 	/** Confirm fixed lengths, offsets, progress and whole-plan retry identity. */
 	public function test_plan(): void {
 		$plan = self::plan();
 		self::assertSame( 3, $plan->count );
+		self::assertSame( str_repeat( "\xaa", 32 ), $plan->digests[0] );
 		self::assertSame( 5, $plan->length( 0 ) );
 		self::assertSame( 10, $plan->offset( 2 ) );
 		self::assertSame( 2, $plan->length( 2 ) );
 		self::assertSame( 10, $plan->accepted_bytes( 2 ) );
 		self::assertSame( 12, $plan->accepted_bytes( 3 ) );
 		self::assertTrue( $plan->same_as( self::plan() ) );
-		self::assertFalse( $plan->same_as( Chunk_Plan::parse( 12, 5, array( str_repeat( 'a', 32 ), str_repeat( 'b', 32 ), str_repeat( 'd', 32 ) ), 200000000, 5000000 ) ) );
+		self::assertFalse( $plan->same_as( Chunk_Plan::parse( 12, 5, array( str_repeat( 'a', 64 ), str_repeat( 'b', 64 ), str_repeat( 'd', 64 ) ), 200000000, 5000000 ) ) );
 
-		$limit = Chunk_Plan::parse( 200000000, 5000000, array_fill( 0, 40, str_repeat( 'a', 32 ) ), 200000001, 5000001 );
+		$limit = Chunk_Plan::parse( 200000000, 5000000, array_fill( 0, 40, str_repeat( 'a', 64 ) ), 200000001, 5000001 );
 		self::assertSame( 40, $limit->count );
 		self::assertSame( 5000000, $limit->length( 39 ) );
 		self::assertSame( 200000000, $limit->accepted_bytes( 40 ) );
@@ -56,7 +57,7 @@ final class UploadPrototypeTest extends TestCase {
 	 * @return iterable<string,array{mixed,mixed,mixed,int,int}>
 	 */
 	public static function invalid_plans(): iterable {
-		$digest = array( str_repeat( 'a', 32 ) );
+		$digest = array( str_repeat( 'a', 64 ) );
 		yield 'numeric string' => array( '1', 1, $digest, 200000000, 5000000 );
 		yield 'fractional chunk' => array( 1, 1.0, $digest, 200000000, 5000000 );
 		yield 'file ceiling' => array( 200000001, 5000000, $digest, 200000001, 5000000 );
@@ -66,6 +67,7 @@ final class UploadPrototypeTest extends TestCase {
 		yield 'manifest ceiling' => array( 1001, 1, array_fill( 0, 1001, $digest[0] ), 200000000, 5000000 );
 		yield 'manifest length' => array( 2, 1, $digest, 200000000, 5000000 );
 		yield 'digest length' => array( 1, 1, array( 'bad' ), 200000000, 5000000 );
+		yield 'digest case' => array( 1, 1, array( str_repeat( 'A', 64 ) ), 200000000, 5000000 );
 	}
 
 	/**
@@ -73,7 +75,7 @@ final class UploadPrototypeTest extends TestCase {
 	 *
 	 * @param mixed $total_bytes Submitted total.
 	 * @param mixed $chunk_bytes Submitted chunk length.
-	 * @param mixed $digests Submitted decoded manifest.
+	 * @param mixed $digests Submitted hexadecimal manifest.
 	 * @param int   $file_limit Effective limit.
 	 * @param int   $chunk_limit Effective limit.
 	 */
@@ -87,11 +89,11 @@ final class UploadPrototypeTest extends TestCase {
 	/** Exact replay, changed content, length and gaps do not advance the cursor. */
 	public function test_chunk_replay(): void {
 		$plan = self::plan();
-		self::assertSame( 'append', $plan->chunk( 1, 1, 5, str_repeat( 'b', 32 ) ) );
-		self::assertSame( 'replay', $plan->chunk( 1, 0, 5, str_repeat( 'a', 32 ) ) );
-		self::assertSame( 'mismatch', $plan->chunk( 1, 0, 5, str_repeat( 'b', 32 ) ) );
-		self::assertSame( 'mismatch', $plan->chunk( 1, 1, 4, str_repeat( 'b', 32 ) ) );
-		self::assertSame( 'gap', $plan->chunk( 1, 2, 2, str_repeat( 'c', 32 ) ) );
+		self::assertSame( 'append', $plan->chunk( 1, 1, 5, str_repeat( "\xbb", 32 ) ) );
+		self::assertSame( 'replay', $plan->chunk( 1, 0, 5, str_repeat( "\xaa", 32 ) ) );
+		self::assertSame( 'mismatch', $plan->chunk( 1, 0, 5, str_repeat( "\xbb", 32 ) ) );
+		self::assertSame( 'mismatch', $plan->chunk( 1, 1, 4, str_repeat( "\xbb", 32 ) ) );
+		self::assertSame( 'gap', $plan->chunk( 1, 2, 2, str_repeat( "\xcc", 32 ) ) );
 		self::assertSame( 5, $plan->accepted_bytes( 1 ) );
 	}
 
@@ -130,13 +132,45 @@ final class UploadPrototypeTest extends TestCase {
 		Request_Fields::chunk_index( '01' );
 	}
 
-	/** Creation metadata must be present; format rules are not selected here. */
+	/** Normalize only the display basename and compare canonical retry fields. */
 	public function test_creation_metadata(): void {
-		Request_Fields::creation_metadata( 'request', 'example.tif' );
+		$id        = str_repeat( 'a', 32 );
+		$saved     = Request_Fields::creation_metadata( $id, 'folder/Résumé.TIF' );
+		$submitted = Request_Fields::creation_metadata( $id, 'C:\\folder\\Résumé.tif' );
+		self::assertSame( 'Résumé.tif', $saved['display_name'] );
+		self::assertTrue( Request_Fields::same_creation( $saved, $submitted, self::plan(), self::plan() ) );
+		self::assertFalse( Request_Fields::same_creation( $saved, Request_Fields::creation_metadata( $id, 'other.tif' ), self::plan(), self::plan() ) );
 		self::assertTrue( Request_Fields::allowed_extension( '.tif' ) );
 		self::assertFalse( Request_Fields::allowed_extension( '.raw' ) );
+		self::assertSame( 400, Request_Fields::error_status( 'input' ) );
+		self::assertSame( 409, Request_Fields::error_status( 'mismatch' ) );
+		self::assertSame( 404, Request_Fields::error_status( 'not_found' ) );
+		self::assertSame( 503, Request_Fields::error_status( 'blocked' ) );
+		foreach ( array( "bad\x00.tif", str_repeat( 'a', 188 ) . '.tif', 'bad.raw' ) as $name ) {
+			try {
+				Request_Fields::creation_metadata( $id, $name );
+				self::fail( 'Invalid display name accepted' );
+			} catch ( RuntimeException $error ) {
+				self::assertSame( 'input', $error->getMessage() );
+			}
+		}
 		$this->expectException( RuntimeException::class );
-		Request_Fields::creation_metadata( '', 'example.tif' );
+		Request_Fields::creation_metadata( str_repeat( 'A', 32 ), 'example.tif' );
+	}
+
+	/** Confirm a new chunk and refresh the deadline, never on replay. */
+	public function test_confirmed_chunk(): void {
+		$plan   = self::plan();
+		$saved  = new Session_Rules( $plan, 0, 'receiving', null, 0, Session_Rules::deadline( 10 ) );
+		$digest = str_repeat( "\xaa", 32 );
+		self::assertSame( 'append', $saved->chunk( 0, 5, $digest, 20, true ) );
+		$next = $saved->after_chunk( 0, 5, $digest, 20 );
+		self::assertSame( 1, $next->next_index );
+		self::assertSame( 5, $next->plan->accepted_bytes( $next->next_index ) );
+		self::assertSame( 86420, $next->expires_at );
+		self::assertSame( 0, $saved->next_index );
+		self::assertSame( 'replay', $next->chunk( 0, 5, $digest, 21, true ) );
+		self::assertSame( 86420, $next->expires_at );
 	}
 
 	/** Check the ordered seal, integrity and decode contract, including lost replies. */
@@ -154,6 +188,8 @@ final class UploadPrototypeTest extends TestCase {
 		$sealed = $receiving->after_success( 'seal', 10 );
 		self::assertSame( 86410, $sealed->expires_at );
 		self::assertSame( 'integrity', $sealed->validation_step );
+		self::assertSame( 'replay', $sealed->chunk( 2, 2, str_repeat( "\xcc", 32 ), 11, false ) );
+		self::assertSame( 'mismatch', $sealed->chunk( 2, 2, str_repeat( "\xaa", 32 ), 11, true ) );
 		self::assertSame( 202, $sealed->completion( $seal, 11, false, true )['status'] );
 		self::assertSame( 1, $sealed->completion( $integrity, 11, false, true )['record_attempts'] );
 		$started = new Session_Rules( $plan, 3, 'validating', 'integrity', 1, $sealed->expires_at );
@@ -168,6 +204,7 @@ final class UploadPrototypeTest extends TestCase {
 		$receipt   = str_repeat( 'a', 32 );
 		$committed = $started->after_success( 'decode', 13, $receipt );
 		self::assertSame( 'committed', $committed->state );
+		self::assertSame( 'replay', $committed->chunk( 2, 2, str_repeat( "\xcc", 32 ), 99999, false ) );
 		self::assertSame(
 			array(
 				'action'          => 'receipt',
@@ -193,10 +230,14 @@ final class UploadPrototypeTest extends TestCase {
 		self::assertSame( 'busy', $saved->completion( $current, 1, true, true )['action'] );
 		self::assertNull( $saved->completion( $current, 1, true, true )['record_attempts'] );
 		self::assertSame( 'blocked', $saved->completion( $current, 1, false, false )['action'] );
+		self::assertSame( 503, $saved->completion( $current, 1, false, false )['status'] );
 		self::assertNull( $saved->completion( $current, 1, false, false )['record_attempts'] );
 		self::assertSame( 2, $saved->completion( $current, 1, false, true )['record_attempts'] );
 		$exhausted = new Session_Rules( $plan, 3, 'validating', 'integrity', 2, 86400 );
 		self::assertSame( 'reject_exhausted', $exhausted->terminal_action( 1 ) );
+		self::assertSame( 'reject_exhausted', $exhausted->cancellation( 1 ) );
+		self::assertSame( 'expire', $exhausted->terminal_action( 86400 ) );
+		self::assertSame( 'expire', $exhausted->cancellation( 86400 ) );
 		self::assertSame( 'reject_exhausted', $exhausted->completion( $stale, 1, false, true )['action'] );
 		self::assertNull( $exhausted->completion( $ahead, 1, false, true )['record_attempts'] );
 	}
@@ -208,9 +249,15 @@ final class UploadPrototypeTest extends TestCase {
 		self::assertSame( 'cancel', $receiving->cancellation( 11 ) );
 		self::assertNull( $receiving->terminal_action( 86409 ) );
 		self::assertSame( 'expire', $receiving->terminal_action( 86410 ) );
-		self::assertSame( 'expire', $receiving->chunk( 0, 5, str_repeat( 'a', 32 ), 86410, true ) );
+		self::assertSame( 'expire', $receiving->cancellation( 86410 ) );
+		self::assertSame( 'expire', $receiving->chunk( 0, 5, str_repeat( "\xaa", 32 ), 86410, true ) );
 		$cancelled = new Session_Rules( $plan, 0, 'cancelled', null, 0, 86410 );
 		self::assertSame( 'replay', $cancelled->cancellation( 86411 ) );
+		self::assertSame( 'closed', $cancelled->chunk( 0, 5, str_repeat( "\xaa", 32 ), 86411, true ) );
 		self::assertSame( 409, $cancelled->completion( Request_Fields::completion( 'seal', 0 ), 86411, false, true )['status'] );
+		$complete = new Session_Rules( $plan, 3, 'receiving', null, 0, 86410 );
+		self::assertSame( 'expire', $complete->completion( Request_Fields::completion( 'seal', 0 ), 86410, false, true )['action'] );
+		$this->expectException( RuntimeException::class );
+		$complete->after_success( 'seal', 86410 );
 	}
 }
