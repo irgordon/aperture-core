@@ -2,7 +2,7 @@
 
 One WordPress site holds one studio's projects. The photographer opens a project, uploads images and invites a client. The invitation gives the client access to that project alone. The plugin keeps the records, checks access and releases the finished files. It has no separate application server, studio directory or central account service.
 
-This document defines the responsibilities and boundaries of the product. The [product requirements](../product/PRD.md) define the intended workflows. Consult the [studio guide](../wiki/STUDIO-GUIDE.md) for available operations.
+This document defines the responsibilities and boundaries of the product. The [product requirements](../product/PRD.md) and [roadmap](../product/ROADMAP.md) define the intended workflows and initial release scope. Detailed schemas, state machines, format policies and migration contracts require approved ADRs and engineering specifications. Consult the [studio guide](../wiki/STUDIO-GUIDE.md) for available operations.
 
 ## Security responsibilities
 
@@ -16,27 +16,29 @@ Storage must enforce containment, private access and object integrity. The host 
 | --- | --- |
 | WordPress admin | Projects, project detail, settings and health. Use native WordPress accounts for the owner and optional staff. |
 | Client portal | Render a private gallery and downloads on the same site. Use a project-bound session for the invited client. |
-| PHP in the plugin | Check access, validate commands, decide state changes and record history. Use the WordPress REST API for browser actions and payment notifications. |
-| WordPress database | Use options for studio settings and encrypted credentials. Use transactional tables for projects, approvals, payment records, access and audit history. |
-| Private files | Store new files outside the web root or in a private S3 bucket with CloudFront. Keep a location and checksum for each file. |
+| PHP in the plugin | Check access, validate commands, decide state changes and record history. Use WordPress entry points with authorization at every boundary. |
+| WordPress database | Use options for studio settings. Use transactional tables for projects, approvals, payment records, access and audit history. |
+| Private files | Store private files outside the web root. Keep a location and checksum for each file. |
+| Public portfolio | Manage independent sanitized public derivatives, publication authority, collections and theme rendering. Never expose private files. |
 | Scheduled work | Use bounded scheduled work for cleanup. Use a durable queue for image processing, mail and ZIP packaging. The host must trigger work even on quiet days. |
 
-The site can run with local storage and recorded offline payments alone. Cloud storage, Stripe and PayPal are choices inside the same plugin. They never require a second installation. The release host distributes software only and receives no gallery or client records.
+The initial production release uses local storage and recorded offline payments. Integrated payment gateways and cloud object storage are outside that release scope. The release host distributes software only and receives no gallery or client records.
 
 ## Code boundaries
 
-The plugin separates the following responsibilities. A module boundary does not require a separate plugin or service.
+The plugin separates the following logical responsibilities; the labels describe responsibility, not a prescribed file layout. A module boundary does not require a separate plugin or service.
 
 | Module | Owns |
 | --- | --- |
-| `src/WordPress/` | Startup, activation, upgrades, hooks, capability registration, settings, admin screens, REST entry points and portal templates |
-| `src/Projects/` | Clients, project assignments, terms, the workflow rules, audit writes and release eligibility |
-| `src/Media/` | Upload sessions, validation, storage operations, proof generation and final file matching |
-| `src/Proofing/` | Selections, comments, price review and immutable approvals |
-| `src/Payments/` | Money owed, checkout, provider verification, manual receipts, refunds and disputes |
-| `src/Delivery/` | Invitations, sessions, codes, release records, grant checks, streaming and ZIPs |
+| WordPress | Startup, activation, upgrades, hooks, capability registration, settings, admin screens, REST entry points and portal templates |
+| Projects | Clients, project assignments, terms, the workflow rules, audit writes and release eligibility |
+| Media | Upload sessions, validation, storage operations, proof generation and final file matching |
+| Proofing | Selections, comments, price review and immutable approvals |
+| Payments | Money owed, manual receipts, refunds and disputes |
+| Delivery | Invitations, sessions, codes, versioned manifests, grant checks, resumable streaming and ZIPs |
+| Portfolio | Public derivative catalog, collection management, publication authority and theme rendering |
 
-Register scheduled tasks with WordPress and handle each task in the group that owns the work. Collect job failures, queue age, storage warnings and payment status on Health. Keep the workflow rules usable in PHP tests without WordPress. Load a provider only when the current operation needs it.
+Register scheduled tasks with WordPress and handle each task in the group that owns the work. Collect job failures, queue age, storage warnings and payment status on Health. Keep the workflow rules usable in PHP tests without WordPress. Keep deferred integrations outside the initial release.
 
 ### Who can act
 
@@ -57,7 +59,7 @@ A site writer lock serializes changes. Check the stored parent and current autho
 3. A job reads a private original, applies orientation, resizes, removes sensitive metadata, adds the watermark and writes proof and thumbnail variants. A failed job stays visible and cannot accidentally publish the original.
 4. The owner reviews the gallery and explicitly opens proofing. Only then can the client exchange an invitation for a session. Proof requests resolve to the correct revision's watermarked variants.
 5. The client saves selections and comments. Approval checks the current revision, selected images, limit and displayed price. A changed review requires fresh confirmation. Commit one immutable snapshot per approved revision.
-6. The photographer edits outside the plugin. The owner or assigned staff uploads finished files and matches them to the approved images. Prepare clean delivery copies, verify checksums and flag missing or unmatched images.
+6. The photographer edits outside the plugin. The owner or assigned staff uploads finished files and matches them to the approved images. Prepare clean delivery copies without unnecessary loss of fidelity, verify checksums and flag missing or unmatched images. The administrator explicitly curates the final manifest.
 
 ### Three independent decisions
 
@@ -74,10 +76,10 @@ A site writer lock serializes changes. Check the stored parent and current autho
 A payment event can update the balance and show that release is possible. Only the owner or an assigned staff member with delivery permission can confirm release. The same check runs for admin forms and REST requests.
 
 1. Reload the project and authorization under a transaction. Reject a stale screen, an unauthorized actor, a repeated request with changed data or an archived project.
-2. Require a current approval, ready files for every approved selection, the correct recipient and valid expiry and use limits. Reject unresolved review holds.
+2. Require a current approval, ready files covering the authorized delivery scope, the correct recipient and valid expiry and use limits. Intentional partial deliveries and complimentary additions require explicit authority. Reject unresolved review holds.
 3. Require **Paid** or an explicit **Not Required** term. A browser return, pending charge or payment for another project never satisfies the check.
-4. Capture an immutable release manifest listing the approved revision, recipient and exact file revisions. Set the project to **Delivered** and delivery to **Available**. Save both states, the release, grant and audit entry together. Send the notification only after the transaction commits.
-5. At each retrieval, verify the session, grant, current release, access status and any code requirement again. Count limited uses atomically. Serve only the requested file in the manifest or the ZIP built from that manifest.
+4. Freeze an immutable versioned release manifest listing authorized scope, recipient, exact file revisions and content digests. Prepare and verify the archive before activation. Recheck authorization and payment in the activation transaction; update release access, grant and audit together. Send notification only after commit. Replacement activation supersedes prior access without mutating prior history; preparation failure does not invalidate a usable release.
+5. At each retrieval, verify the session, grant, current release, access status and any code requirement again. Reserve limited download uses atomically and reuse an authorized resume lease. Serve only the requested file in the manifest or the ZIP built from that manifest.
 
 **A client pays on Tuesday while editing is underway.** Payment becomes Paid. Delivery stays Not Ready. On Thursday the last final passes its checks and the set becomes Ready. Access starts only after the studio confirms release.
 
@@ -86,19 +88,23 @@ A payment event can update the balance and show that release is possible. Only t
 | Event | Required behavior |
 | --- | --- |
 | Owner reopens proofing | End existing delivery access, preserve the prior snapshot, start a new revision and recalculate the amount due against payments already received. Require fresh approval and release. |
-| Owner returns a job to editing | End delivery access and invalidate the prepared set. Retain approval if the selections and terms are unchanged. A changed selection or quote requires another proofing round. |
+| Owner prepares a retouch replacement | Preserve a usable release until the verified authorized replacement activates, unless independently revoked. Retain approval and paid entitlement when scope is unchanged; changed scope or price requires updated authority. |
 | Full refund or open dispute | Revoke new delivery access immediately in the same transaction as the payment change. Record the reason. |
 | Partial refund | Flag owner review and block new releases and extensions. Leave existing access unchanged unless the owner revokes it. |
 | Expiry, explicit revocation or archive | Stop new retrievals and new signed links. An extension can renew an expired grant after eligibility checks. Only the owner can reverse revocation, with an audit entry and a new eligibility check. Archived work stays closed. |
 | Client email changes | Invalidate prior invitations, sessions and grants. Confirm the new recipient and issue fresh access deliberately. |
 
-A cloud link already handed to a client can remain valid until it expires. Stream single-use or immediately revocable files through the plugin. A downloaded copy cannot be recalled.
+A downloaded copy cannot be recalled. Enforce revocation on subsequent protected requests, including resumed transfers.
 
 ## Storage and payment choices
 
 **Storage.** Keep upload handling independent of the destination. A small internal storage interface covers private writes, reads, existence checks, authorized transfers and cleanup. Use streams or multipart transfer. Batch lookups for a page of proofs when supported. Changing the default affects new files only. Do not rewrite existing keys, copy old galleries or remove provider credentials while referenced files still depend on them.
 
-**Payment.** Each obligation has a fixed amount in minor units, currency and method. Use a provider's hosted checkout or record a verified offline receipt. Validate the signed notification against its provider and obligation before crediting a payment. Keep historic provider references for reconciliation. A site setting change cannot reroute a pending charge. Avoid a shared abstraction for providers the studio has no plans to use.
+**Payment.** Each obligation has a fixed amount in minor units and currency. Apply audited manual receipts and adjustments to the verified project obligation. Require payment clearance or explicit authorized entitlement before release. Browser values cannot authorize payment.
+
+## Public portfolio boundary
+
+A separate public catalog stores publication-authorized, sanitized derivatives. Admin previews remain private until authorized publication. A collection controls visibility and ordering; effective asset exposure depends on authorized published membership. Withdrawal removes applicable exposure and invalidates controlled caches, while retaining unrelated authorized references. The shortcode, dynamic block and PHP renderer query only approved public content. The theme controls surrounding presentation and cannot grant access. Detailed storage layout and publication state transitions require an approved implementation specification.
 
 ## Reliability without another service
 
