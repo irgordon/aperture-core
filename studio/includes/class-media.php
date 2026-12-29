@@ -372,11 +372,10 @@ final class Media {
 		string $download_filename = '',
 		bool $inline = false
 	): never {
+		Security::require_secure_transport();
 		$real = Security::resolve_contained_path( $rel_path, true );
 		if ( is_wp_error( $real ) ) {
-			Security::send_private_nocache_headers();
-			status_header( 404 );
-			exit( esc_html__( 'File unavailable.', 'aperture-core' ) );
+			Security::deny( 'media_unavailable', 404 );
 		}
 
 		while ( ob_get_level() > 0 ) {

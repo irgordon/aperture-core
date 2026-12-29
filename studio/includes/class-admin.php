@@ -23,8 +23,7 @@ final class Admin {
 	 */
 	public static function register(): void {
 		add_action( 'admin_menu', array( self::class, 'register_menus' ) );
-		add_action( 'admin_init', array( self::class, 'guard_project_detail_access' ) );
-		add_action( 'admin_init', array( self::class, 'guard_setup_wizard_access' ) );
+		add_action( 'admin_menu', array( self::class, 'guard_project_detail_access' ), 1 );
 		add_action( 'admin_head', array( self::class, 'hide_completed_setup_menu' ) );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_admin_assets' ) );
 		add_action( 'admin_notices', array( self::class, 'render_handoff_notice' ) );
@@ -49,7 +48,66 @@ final class Admin {
 
 		foreach ( $actions as $hook => $callback ) {
 			add_action( 'admin_post_' . $hook, $callback );
+			add_action( 'admin_post_nopriv_' . $hook, array( self::class, 'deny_anonymous_action' ) );
 		}
+	}
+
+	/** Audit requests WordPress would otherwise reject before Studio runs. */
+	public static function deny_anonymous_action(): never {
+		Security::require_post();
+		Security::deny( 'authentication' );
+	}
+
+	/** Only an unclaimed, incomplete installation permits owner designation. */
+	private static function can_claim(): bool {
+		return ! self::onboarding_complete() && 0 === Security::owner_id() && current_user_can( 'manage_options' );
+	}
+
+	/** Once designated, only the owner can finish configuring this studio. */
+	private static function can_configure(): bool {
+		return ! self::onboarding_complete() && current_user_can( 'manage_options' ) && Security::can_manage_settings();
+	}
+
+	/**
+	 * Verify transport, method, origin and authority before reading object IDs.
+	 *
+	 * @param string $action Fixed handler name.
+	 */
+	private static function require_action( string $action ): void {
+		Security::require_post();
+		if ( ! Security::request_origin_is_valid() ) {
+			Security::deny( 'origin' );
+		}
+		$allowed = is_user_logged_in() && match ( $action ) {
+			'claim_owner', 'onboarding_owner' => self::can_claim(),
+			'onboarding_identity', 'onboarding_storage', 'onboarding_finish' => self::can_configure(),
+			'save_settings' => Security::can_manage_settings(),
+			'create_project', 'update_assignment', 'publish_invite', 'reopen_proofing' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
+			'record_payment', 'clear_hold' => Security::can_manage_payments() && current_user_can( Security::CAP_PROJECTS ),
+			'upload_assets' => current_user_can( Security::CAP_PROJECTS ),
+			'release_project', 'manage_release' => current_user_can( Security::CAP_PROJECTS ) && current_user_can( Security::CAP_DELIVERY ),
+			default => false,
+		};
+		if ( ! $allowed ) {
+			Security::deny( 'capability_denied' );
+		}
+	}
+
+	/**
+	 * Enforce the same scope and response for absent and inaccessible rows.
+	 *
+	 * @param int  $project_id Requested project.
+	 * @param bool $delivery   Require a delivery grant.
+	 */
+	private static function require_project( int $project_id, bool $delivery = false ): object {
+		$project = self::load_project( $project_id );
+		if ( null === $project || ! Security::can_access_project( $project ) ) {
+			Security::deny( Security::is_owner() ? 'project_scope_denied' : 'assignment_denied' );
+		}
+		if ( $delivery && ! Security::can_deliver_project( $project ) ) {
+			Security::deny( 'capability_denied' );
+		}
+		return $project;
 	}
 
 	/**
@@ -58,7 +116,7 @@ final class Admin {
 	 * @return void
 	 */
 	public static function register_menus(): void {
-		$onboarding_done = self::onboarding_complete();
+		$onboarding_done = ! self::can_claim() && ! self::can_configure();
 		$can_projects    = current_user_can( Security::CAP_PROJECTS );
 		$is_admin        = current_user_can( 'manage_options' );
 
@@ -249,8 +307,8 @@ final class Admin {
 	public static function render_claim_owner_screen(): void {
 		// Backwards-compatible entry point: owner designation now happens in
 		// Step 1 of the setup wizard.
-		if ( ! current_user_can( 'manage_options' ) || Security::owner_id() > 0 ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+		if ( ! self::can_claim() ) {
+			Security::deny( 'capability_denied' );
 		}
 		wp_safe_redirect( admin_url( 'admin.php?page=aperture-setup&step=1' ) );
 		exit;
@@ -259,17 +317,13 @@ final class Admin {
 	/**
 	 * Render the first-run setup wizard (Steps 1-4).
 	 *
-	 * Access rule: while onboarding is incomplete, any administrator
-	 * (manage_options) may run the wizard, because the person installing the
-	 * plugin may designate a different account as studio owner in Step 1 and
-	 * still needs to reach the wizard. Once onboarding is complete the page
-	 * is closed to everyone. Step 1 itself keeps the one-time owner lock.
+	 * An administrator can designate the first owner. Only that owner can continue.
 	 *
 	 * @return void
 	 */
 	public static function render_setup_wizard(): void {
-		if ( self::onboarding_complete() || ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+		if ( ! self::can_claim() && ! self::can_configure() ) {
+			Security::deny( 'capability_denied' );
 		}
 		Security::send_private_nocache_headers();
 
@@ -279,6 +333,9 @@ final class Admin {
 		}
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( (string) $_GET['msg'] ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only flash code, matched against a fixed map before display.
 
+		if ( self::can_claim() ) {
+			$step = 1;
+		}
 		$owner_id   = Security::owner_id();
 		$owner_user = $owner_id > 0 ? get_userdata( $owner_id ) : null;
 
@@ -496,12 +553,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_onboarding_owner(): never {
-		// The one-time lock is checked before the nonce, matching the claim
-		// handler: once an owner exists, designation is closed to everyone.
-		if ( ! current_user_can( 'manage_options' ) || Security::owner_id() > 0 ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_onboarding_owner' );
+		self::require_action( 'onboarding_owner' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_onboarding_owner' ) );
 
 		$target_id = isset( $_POST['owner_user_id'] ) ? absint( $_POST['owner_user_id'] ) : 0;
 		$target    = $target_id > 0 ? get_userdata( $target_id ) : false;
@@ -538,10 +591,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_onboarding_identity(): never {
-		if ( self::onboarding_complete() || ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_onboarding_identity' );
+		self::require_action( 'onboarding_identity' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_onboarding_identity' ) );
 
 		$uid           = get_current_user_id();
 		$studio_name   = isset( $_POST['studio_name'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['studio_name'] ) ) : '';
@@ -582,10 +633,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_onboarding_storage(): never {
-		if ( self::onboarding_complete() || ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_onboarding_storage' );
+		self::require_action( 'onboarding_storage' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_onboarding_storage' ) );
 
 		$uid         = get_current_user_id();
 		$storage_raw = isset( $_POST['storage_root'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['storage_root'] ) ) : '';
@@ -618,10 +667,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_onboarding_finish(): never {
-		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_onboarding_finish' );
+		self::require_action( 'onboarding_finish' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_onboarding_finish' ) );
 
 		update_option( 'aperture_onboarding_complete', 1, false );
 		Security::audit( 'user:' . get_current_user_id(), 'studio.onboarding_complete', 'studio:1', 'commit', 'setup_finished' );
@@ -689,10 +736,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_claim_owner(): never {
-		if ( ! current_user_can( 'manage_options' ) || Security::owner_id() > 0 ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_claim_owner' );
+		self::require_action( 'claim_owner' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_claim_owner' ) );
 
 		$uid = get_current_user_id();
 		Security::provision_roles_and_owner( $uid );
@@ -710,7 +755,7 @@ final class Admin {
 	public static function render_projects_router(): void {
 		Security::send_private_nocache_headers();
 		if ( ! current_user_can( Security::CAP_PROJECTS ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+			Security::deny( 'capability_denied' );
 		}
 
 		$project_id = isset( $_GET['project_id'] ) ? absint( $_GET['project_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing parameter; access is capability-checked in the router and again in the detail guard.
@@ -875,7 +920,7 @@ final class Admin {
 	 */
 	public static function render_project_new(): void {
 		if ( ! Security::is_owner() || ! current_user_can( Security::CAP_PROJECTS ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+			Security::deny( 'capability_denied' );
 		}
 		Security::send_private_nocache_headers();
 		?>
@@ -948,11 +993,7 @@ final class Admin {
 	 * @return void
 	 */
 	private static function render_project_detail( int $project_id ): void {
-		$project = self::load_project( $project_id );
-		if ( null === $project || ! Security::can_access_project( $project ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'project.view', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'You do not have permission to access this project.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
+		$project = self::require_project( $project_id );
 
 		global $wpdb;
 		$is_owner    = Security::is_owner();
@@ -1036,7 +1077,7 @@ final class Admin {
 		);
 
 		$invite_flash_key = 'ap_inv_link_' . $project_id . '_' . get_current_user_id();
-		$fresh_invite_url = get_transient( $invite_flash_key );
+		$fresh_invite_url = $is_owner ? get_transient( $invite_flash_key ) : false;
 		if ( is_string( $fresh_invite_url ) ) {
 			delete_transient( $invite_flash_key );
 		}
@@ -1068,7 +1109,7 @@ final class Admin {
 		}
 
 		$payments = array();
-		if ( $is_owner ) {
+		if ( Security::can_manage_payments() ) {
 			$payments = $wpdb->get_results(
 				$wpdb->prepare(
 					'SELECT * FROM %i WHERE project_id = %d ORDER BY id ASC',
@@ -1079,9 +1120,14 @@ final class Admin {
 		}
 
 		$download_flash_key = 'ap_dl_link_' . $project_id . '_' . get_current_user_id();
-		$fresh_download_url = get_transient( $download_flash_key );
+		$fresh_download_url = $can_deliver ? get_transient( $download_flash_key ) : false;
 		if ( is_string( $fresh_download_url ) ) {
 			delete_transient( $download_flash_key );
+		}
+
+		$latest_id = $latest_release instanceof \stdClass ? filter_var( $latest_release->id ?? null, FILTER_VALIDATE_INT ) : false;
+		if ( null !== $latest_release && ( ! is_int( $latest_id ) || 1 > $latest_id ) ) {
+			Security::deny( 'project_scope_denied' );
 		}
 
 		$active_release = ( $latest_release && null === $latest_release->revoked_at && strtotime( (string) $latest_release->expires_at ) > time() )
@@ -1096,7 +1142,7 @@ final class Admin {
 		if ( ! in_array( $tab, $allowed_tabs, true ) ) {
 			$tab = 'proofs';
 		}
-		if ( ! $is_owner && 'payments' === $tab ) {
+		if ( ! Security::can_manage_payments() && 'payments' === $tab ) {
 			// The payments stage is owner-only; staff never see amounts (AC-2).
 			$tab = 'proofs';
 		}
@@ -1203,7 +1249,7 @@ final class Admin {
 
 			<h2 class="nav-tab-wrapper">
 				<?php foreach ( $allowed_tabs as $tab_key ) : ?>
-					<?php if ( ! $is_owner && 'payments' === $tab_key ) : ?>
+					<?php if ( ! Security::can_manage_payments() && 'payments' === $tab_key ) : ?>
 						<?php continue; ?>
 					<?php endif; ?>
 					<a href="<?php echo esc_url( add_query_arg( 'tab', $tab_key, $detail_base ) ); ?>" class="nav-tab<?php echo $tab === $tab_key ? ' nav-tab-active' : ''; ?>">
@@ -1221,7 +1267,7 @@ final class Admin {
 						<input type="hidden" name="action" value="aperture_upload_assets">
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 						<input type="hidden" name="asset_kind" value="proof">
-						<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id ); ?>
+						<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_proof_0' ); ?>
 						<p>
 							<label><strong><?php esc_html_e( 'Select Pre-Sized Proofs (JPEG/PNG/TIFF):', 'aperture-core' ); ?></strong>
 								<input type="file" name="assets[]" multiple accept=".jpg,.jpeg,.png,.tif,.tiff" required>
@@ -1373,7 +1419,7 @@ final class Admin {
 												<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 												<input type="hidden" name="asset_kind" value="final">
 												<input type="hidden" name="parent_asset_id" value="<?php echo (int) $aid_int; ?>">
-												<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id ); ?>
+												<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_final_' . (int) $aid_int ); ?>
 												<input type="file" name="assets[]" accept=".jpg,.jpeg,.png,.tif,.tiff" required>
 												<button type="submit" class="button"><?php echo $matched ? esc_html__( 'Replace Final', 'aperture-core' ) : esc_html__( 'Upload Final', 'aperture-core' ); ?></button>
 											</form>
@@ -1388,7 +1434,7 @@ final class Admin {
 
 			<?php endif; ?>
 
-			<?php if ( $is_owner && 'payments' === $tab ) : ?>
+			<?php if ( Security::can_manage_payments() && 'payments' === $tab ) : ?>
 			<!-- STEP 4: PAYMENTS (OWNER ONLY) -->
 			<div style="background:#fff;border:1px solid #ccd0d4;padding:16px;margin-bottom:20px;">
 				<h2><?php esc_html_e( 'Payments', 'aperture-core' ); ?></h2>
@@ -1480,7 +1526,7 @@ final class Admin {
 
 				<?php if ( $latest_release ) : ?>
 					<p>
-						<?php /* translators: 1: release ID, 2: proofing round number. */ printf( esc_html__( 'Latest release (#%1$d, Round %2$d):', 'aperture-core' ), (int) $latest_release->id, (int) $latest_release->proofing_revision ); ?>
+						<?php /* translators: 1: release ID, 2: proofing round number. */ printf( esc_html__( 'Latest release (#%1$d, Round %2$d):', 'aperture-core' ), (int) $latest_id, (int) $latest_release->proofing_revision ); ?>
 						<?php if ( null !== $latest_release->revoked_at ) : ?>
 							<strong><?php esc_html_e( 'Revoked', 'aperture-core' ); ?></strong> <?php /* translators: %s: revocation date and time. */ printf( esc_html__( '%s UTC.', 'aperture-core' ), esc_html( (string) $latest_release->revoked_at ) ); ?>
 						<?php elseif ( $active_release ) : ?>
@@ -1502,7 +1548,7 @@ final class Admin {
 					</ul>
 				<?php endif; ?>
 
-				<?php if ( $can_deliver && array() === $release_blockers && ! $active_release ) : ?>
+				<?php if ( $can_deliver && array() === $release_blockers && ! $active_release && ! ( $latest_release && null !== $latest_release->revoked_at ) ) : ?>
 					<div class="aperture-action-group">
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 							<input type="hidden" name="action" value="aperture_release_project">
@@ -1522,8 +1568,8 @@ final class Admin {
 							<input type="hidden" name="action" value="aperture_manage_release">
 							<input type="hidden" name="op" value="extend">
 							<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-							<input type="hidden" name="release_id" value="<?php echo (int) $latest_release->id; ?>">
-							<?php wp_nonce_field( 'aperture_manage_release_' . $project_id ); ?>
+							<input type="hidden" name="release_id" value="<?php echo (int) $latest_id; ?>">
+							<?php wp_nonce_field( 'aperture_manage_release_' . $project_id . '_' . (int) $latest_id . '_extend' ); ?>
 							<p>
 								<label><?php esc_html_e( 'Extend expiry by', 'aperture-core' ); ?> <input type="number" name="extend_days" min="1" max="90" value="<?php echo (int) Security::settings()['release_days']; ?>" style="width:70px;"> <?php esc_html_e( 'days', 'aperture-core' ); ?></label>
 								<button type="submit" class="button"><?php esc_html_e( 'Extend Expiry', 'aperture-core' ); ?></button>
@@ -1539,8 +1585,8 @@ final class Admin {
 								<input type="hidden" name="action" value="aperture_manage_release">
 								<input type="hidden" name="op" value="revoke">
 								<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-								<input type="hidden" name="release_id" value="<?php echo (int) $latest_release->id; ?>">
-								<?php wp_nonce_field( 'aperture_manage_release_' . $project_id ); ?>
+								<input type="hidden" name="release_id" value="<?php echo (int) $latest_id; ?>">
+								<?php wp_nonce_field( 'aperture_manage_release_' . $project_id . '_' . (int) $latest_id . '_revoke' ); ?>
 								<p>
 									<button type="submit" class="button-link-delete"><?php esc_html_e( 'Revoke Access', 'aperture-core' ); ?></button>
 									<span class="description"><?php esc_html_e( 'Takes effect immediately; restoring later issues a new release link.', 'aperture-core' ); ?></span>
@@ -1551,8 +1597,8 @@ final class Admin {
 								<input type="hidden" name="action" value="aperture_manage_release">
 								<input type="hidden" name="op" value="restore">
 								<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-								<input type="hidden" name="release_id" value="<?php echo (int) $latest_release->id; ?>">
-								<?php wp_nonce_field( 'aperture_manage_release_' . $project_id ); ?>
+								<input type="hidden" name="release_id" value="<?php echo (int) $latest_id; ?>">
+								<?php wp_nonce_field( 'aperture_manage_release_' . $project_id . '_' . (int) $latest_id . '_restore' ); ?>
 								<p>
 									<button type="submit" class="button"><?php esc_html_e( 'Restore / Issue New Release', 'aperture-core' ); ?></button>
 									<span class="description"><?php esc_html_e( 'Restoring access never revives a revoked grant — it issues a brand-new release and download link (owner only).', 'aperture-core' ); ?></span>
@@ -1627,8 +1673,7 @@ final class Admin {
 	 */
 	public static function render_settings_screen(): void {
 		if ( ! Security::can_manage_settings() ) {
-			Security::audit( 'user:' . get_current_user_id(), 'settings.view', 'studio:1', 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+			Security::deny( 'capability_denied' );
 		}
 		Security::send_private_nocache_headers();
 
@@ -1722,12 +1767,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_save_settings(): never {
-		// Authority first (SEC-005): owner identity + settings capability, then the nonce.
-		if ( ! Security::can_manage_settings() ) {
-			Security::audit( 'user:' . get_current_user_id(), 'settings.save', 'studio:1', 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_save_settings' );
+		self::require_action( 'save_settings' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_save_settings' ) );
 
 		$uid      = get_current_user_id();
 		$current  = Security::settings();
@@ -1792,11 +1833,8 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_create_project(): never {
-		if ( ! Security::is_owner() || ! current_user_can( Security::CAP_PROJECTS ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'project.create', 'project:0', 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_create_project' );
+		self::require_action( 'create_project' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_create_project' ) );
 
 		global $wpdb;
 		$uid = get_current_user_id();
@@ -1910,17 +1948,10 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_update_assignment(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		if ( ! Security::is_owner() || ! current_user_can( Security::CAP_PROJECTS ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'project.assign', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_update_assignment_' . $project_id );
-
-		$project = self::load_project( $project_id );
-		if ( null === $project ) {
-			wp_die( esc_html__( 'Project not found.', 'aperture-core' ), esc_html__( 'Not Found', 'aperture-core' ), array( 'response' => 404 ) );
-		}
+		self::require_action( 'update_assignment' );
+		$project_id = Security::posted_id( 'project_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_update_assignment_' . $project_id ) );
+		self::require_project( $project_id );
 
 		$staff_id = isset( $_POST['assigned_staff_id'] ) ? absint( $_POST['assigned_staff_id'] ) : 0;
 		if ( $staff_id > 0 && ! self::is_staff_user( $staff_id ) ) {
@@ -1950,39 +1981,34 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_upload_assets(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		$project    = self::load_project( $project_id );
-		if ( null === $project || ! Security::can_access_project( $project ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'asset.upload', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_upload_assets_' . $project_id );
+		self::require_action( 'upload_assets' );
+		$project_id = Security::posted_id( 'project_id' );
+		$kind       = Security::posted_identifier( 'asset_kind' );
+		$parent_id  = 'final' === $kind ? Security::posted_id( 'parent_asset_id' ) : 0;
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_upload_assets_' . $project_id . '_' . $kind . '_' . $parent_id ) );
+		$project = self::require_project( $project_id );
 
-		$uid  = get_current_user_id();
-		$rev  = (int) $project->proofing_revision;
-		$kind = isset( $_POST['asset_kind'] ) ? sanitize_key( (string) $_POST['asset_kind'] ) : '';
+		$uid = get_current_user_id();
+		$rev = (int) $project->proofing_revision;
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) || 'archived' === (string) $project->status ) {
 			Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'deny', 'invalid_kind_or_state' );
 			self::redirect_project( $project_id, 'err_invalid' );
 		}
 
-		$parent_asset_id = 0;
 		if ( 'final' === $kind ) {
-			$parent_asset_id = isset( $_POST['parent_asset_id'] ) ? absint( $_POST['parent_asset_id'] ) : 0;
 			global $wpdb;
 			$parent_ok = (int) $wpdb->get_var(
 				$wpdb->prepare(
 					'SELECT COUNT(*) FROM %i WHERE id = %d AND project_id = %d AND proofing_revision = %d AND asset_kind = %s',
 					Schema::table( 'assets' ),
-					$parent_asset_id,
+					$parent_id,
 					$project_id,
 					$rev,
 					'proof'
 				)
 			);
-			if ( $parent_asset_id <= 0 || 1 !== $parent_ok ) {
-				Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'deny', 'invalid_parent_proof' );
-				self::redirect_project( $project_id, 'err_invalid' );
+			if ( 1 !== $parent_ok ) {
+				Security::deny( 'project_scope_denied' );
 			}
 		}
 
@@ -2008,7 +2034,7 @@ final class Admin {
 			if ( (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE ) === UPLOAD_ERR_NO_FILE ) {
 				continue;
 			}
-			$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_asset_id );
+			$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id );
 			if ( is_wp_error( $result ) ) {
 				$fail_codes[] = $result->get_error_code();
 			} else {
@@ -2040,17 +2066,10 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_publish_invite(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		if ( ! Security::is_owner() || ! current_user_can( Security::CAP_PROJECTS ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'invite.publish', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_publish_invite_' . $project_id );
-
-		$project = self::load_project( $project_id );
-		if ( null === $project ) {
-			wp_die( esc_html__( 'Project not found.', 'aperture-core' ), esc_html__( 'Not Found', 'aperture-core' ), array( 'response' => 404 ) );
-		}
+		self::require_action( 'publish_invite' );
+		$project_id = Security::posted_id( 'project_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_publish_invite_' . $project_id ) );
+		$project = self::require_project( $project_id );
 
 		global $wpdb;
 		$uid = get_current_user_id();
@@ -2144,7 +2163,7 @@ final class Admin {
 				'aperture' => 'portal',
 				'token'    => $raw_token,
 			),
-			home_url( '/' )
+			Security::private_home_url()
 		);
 		set_transient( 'ap_inv_link_' . $project_id . '_' . $uid, $portal_url, 10 * MINUTE_IN_SECONDS );
 
@@ -2177,17 +2196,10 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_reopen_proofing(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		if ( ! Security::is_owner() || ! current_user_can( Security::CAP_PROJECTS ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'proofing.reopen', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_reopen_proofing_' . $project_id );
-
-		$project = self::load_project( $project_id );
-		if ( null === $project ) {
-			wp_die( esc_html__( 'Project not found.', 'aperture-core' ), esc_html__( 'Not Found', 'aperture-core' ), array( 'response' => 404 ) );
-		}
+		self::require_action( 'reopen_proofing' );
+		$project_id = Security::posted_id( 'project_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_reopen_proofing_' . $project_id ) );
+		$project = self::require_project( $project_id );
 
 		global $wpdb;
 		$uid = get_current_user_id();
@@ -2242,18 +2254,10 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_record_payment(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		// PY-4 / SEC-002: only the designated owner holding the payments capability.
-		if ( ! Security::can_manage_payments() ) {
-			Security::audit( 'user:' . get_current_user_id(), 'payment.record', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_record_payment_' . $project_id );
-
-		$project = self::load_project( $project_id );
-		if ( null === $project ) {
-			wp_die( esc_html__( 'Project not found.', 'aperture-core' ), esc_html__( 'Not Found', 'aperture-core' ), array( 'response' => 404 ) );
-		}
+		self::require_action( 'record_payment' );
+		$project_id = Security::posted_id( 'project_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_record_payment_' . $project_id ) );
+		$project = self::require_project( $project_id );
 
 		global $wpdb;
 		$uid = get_current_user_id();
@@ -2347,17 +2351,10 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_clear_hold(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		if ( ! Security::is_owner() || ! current_user_can( Security::CAP_PROJECTS ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'payment.clear_hold', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_clear_hold_' . $project_id );
-
-		$project = self::load_project( $project_id );
-		if ( null === $project ) {
-			wp_die( esc_html__( 'Project not found.', 'aperture-core' ), esc_html__( 'Not Found', 'aperture-core' ), array( 'response' => 404 ) );
-		}
+		self::require_action( 'clear_hold' );
+		$project_id = Security::posted_id( 'project_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_clear_hold_' . $project_id ) );
+		self::require_project( $project_id );
 
 		global $wpdb;
 		$wpdb->update(
@@ -2381,13 +2378,10 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_release_project(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		$project    = self::load_project( $project_id );
-		if ( null === $project || ! Security::can_deliver_project( $project ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'release.create', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		check_admin_referer( 'aperture_release_project_' . $project_id );
+		self::require_action( 'release_project' );
+		$project_id = Security::posted_id( 'project_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_release_project_' . $project_id ) );
+		$project = self::require_project( $project_id, true );
 
 		$uid    = get_current_user_id();
 		$result = self::create_release( $project, $uid );
@@ -2406,34 +2400,34 @@ final class Admin {
 	 * @return never Result.
 	 */
 	public static function handle_manage_release(): never {
-		$project_id = isset( $_POST['project_id'] ) ? absint( $_POST['project_id'] ) : 0;
-		$release_id = isset( $_POST['release_id'] ) ? absint( $_POST['release_id'] ) : 0;
-		$op         = isset( $_POST['op'] ) ? sanitize_key( (string) $_POST['op'] ) : '';
-
-		$project = self::load_project( $project_id );
-		// Restore is owner-only; extend/revoke require delivery authority on the project.
-		$authorized = null !== $project
-			&& ( 'restore' === $op ? Security::is_owner() : Security::can_deliver_project( $project ) );
-		if ( ! $authorized ) {
-			Security::audit( 'user:' . get_current_user_id(), 'release.manage', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+		self::require_action( 'manage_release' );
+		$project_id = Security::posted_id( 'project_id' );
+		$release_id = Security::posted_id( 'release_id' );
+		$op         = Security::posted_identifier( 'op' );
+		if ( ! in_array( $op, array( 'extend', 'revoke', 'restore' ), true ) || ( 'restore' === $op && ! Security::is_owner() ) ) {
+			Security::deny( 'capability_denied' );
 		}
-		check_admin_referer( 'aperture_manage_release_' . $project_id );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_manage_release_' . $project_id . '_' . $release_id . '_' . $op ) );
+		$project = self::require_project( $project_id, true );
 
 		global $wpdb;
 		$uid = get_current_user_id();
 
+		$revision = filter_var( $project->proofing_revision ?? null, FILTER_VALIDATE_INT );
+		if ( ! is_int( $revision ) || 1 > $revision ) {
+			Security::deny( 'project_scope_denied' );
+		}
 		$release = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT * FROM %i WHERE id = %d AND project_id = %d',
+				'SELECT * FROM %i WHERE id = %d AND project_id = %d AND proofing_revision = %d',
 				Schema::table( 'releases' ),
 				$release_id,
-				$project_id
+				$project_id,
+				$revision
 			)
 		);
 		if ( null === $release ) {
-			Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'deny', 'release_not_found' );
-			self::redirect_project( $project_id, 'err_invalid', 'release' );
+			Security::deny( 'project_scope_denied' );
 		}
 
 		if ( 'extend' === $op ) {
@@ -2447,9 +2441,12 @@ final class Admin {
 			$wpdb->update(
 				Schema::table( 'releases' ),
 				array( 'expires_at' => $new_expiry ),
-				array( 'id' => $release_id ),
+				array(
+					'id'         => $release_id,
+					'project_id' => $project_id,
+				),
 				array( '%s' ),
-				array( '%d' )
+				array( '%d', '%d' )
 			);
 			// Download tokens for the project must not outlive the old expiry.
 			$wpdb->query(
@@ -2470,9 +2467,12 @@ final class Admin {
 				$wpdb->update(
 					Schema::table( 'releases' ),
 					array( 'revoked_at' => Security::utc_now() ),
-					array( 'id' => $release_id ),
+					array(
+						'id'         => $release_id,
+						'project_id' => $project_id,
+					),
 					array( '%s' ),
-					array( '%d' )
+					array( '%d', '%d' )
 				);
 			}
 			// SEC-018: revocation stops subsequent protected requests immediately.
@@ -2503,24 +2503,19 @@ final class Admin {
 			self::redirect_project( $project_id, 'release_revoked', 'release' );
 		}
 
-		if ( 'restore' === $op ) {
-			// Only the owner may restore revoked access, and only by issuing a
-			// fresh release and grant — a revoked release is never un-revoked.
-			if ( null === $release->revoked_at ) {
-				self::redirect_project( $project_id, 'err_blocked', 'release' );
-			}
-			$fresh_project = self::load_project( $project_id );
-			$result        = null !== $fresh_project ? self::create_release( $fresh_project, $uid ) : 'project_missing';
-			if ( is_string( $result ) ) {
-				Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'deny', 'restore_' . $result );
-				self::redirect_project( $project_id, 'err_blocked', 'release' );
-			}
-			Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'access_restored_fresh_release' );
-			self::redirect_project( $project_id, 'release_restored', 'release' );
+		// Only the owner may restore revoked access, and only by issuing a
+		// fresh release and grant — a revoked release is never un-revoked.
+		if ( null === $release->revoked_at ) {
+			self::redirect_project( $project_id, 'err_blocked', 'release' );
 		}
-
-		Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'deny', 'invalid_op' );
-		self::redirect_project( $project_id, 'err_invalid', 'release' );
+		$fresh_project = self::load_project( $project_id );
+		$result        = null !== $fresh_project ? self::create_release( $fresh_project, $uid, $release_id ) : 'project_missing';
+		if ( is_string( $result ) ) {
+			Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'deny', 'restore_' . $result );
+			self::redirect_project( $project_id, 'err_blocked', 'release' );
+		}
+		Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'access_restored_fresh_release' );
+		self::redirect_project( $project_id, 'release_restored', 'release' );
 	}
 
 	/**
@@ -2529,9 +2524,10 @@ final class Admin {
 	 *
 	 * @param object $project Project.
 	 * @param int    $uid Uid.
+	 * @param int    $restore_id Owner-authorized revoked release, or zero for ordinary creation.
 	 * @return int|string Release ID on success, blocker reason code on failure.
 	 */
-	private static function create_release( object $project, int $uid ): int|string {
+	private static function create_release( object $project, int $uid, int $restore_id = 0 ): int|string {
 		global $wpdb;
 
 		$project_id = (int) $project->id;
@@ -2561,17 +2557,27 @@ final class Admin {
 			return 'balance_outstanding';
 		}
 
-		$existing_active = (int) $wpdb->get_var(
+		// An old create form must never act as a restoration grant. A revoked
+		// result names the revoked release which only the owner may replace.
+		$gate = $wpdb->get_var(
 			$wpdb->prepare(
-				'SELECT COUNT(*) FROM %i WHERE project_id = %d AND proofing_revision = %d AND revoked_at IS NULL AND expires_at > %s',
+				"SELECT CASE
+					WHEN MAX(CASE WHEN revoked_at IS NULL AND expires_at > %s THEN 1 ELSE 0 END) = 1 THEN 'active'
+					WHEN MAX(CASE WHEN revoked_at IS NOT NULL THEN id END) = MAX(id) THEN CONCAT( 'revoked_', MAX(id) )
+					ELSE 'clear' END
+				FROM %i WHERE project_id = %d AND proofing_revision = %d",
+				Security::utc_now(),
 				Schema::table( 'releases' ),
 				$project_id,
-				$rev,
-				Security::utc_now()
+				$rev
 			)
 		);
-		if ( $existing_active > 0 ) {
+		if ( 'active' === $gate ) {
 			return 'release_already_active';
+		}
+		$expected = 0 < $restore_id ? 'revoked_' . $restore_id : 'clear';
+		if ( $expected !== $gate || ( 0 < $restore_id && ! Security::is_owner() ) ) {
+			Security::deny( 'project_scope_denied' );
 		}
 
 		$approved_ids = json_decode( (string) $approval->selected_asset_ids_json, true );
@@ -2642,7 +2648,7 @@ final class Admin {
 				'project_id'    => $project_id,
 				'client_id'     => (int) $project->client_id,
 				'purpose'       => 'download',
-				'token_hash'    => hash( 'sha256', $raw_token ),
+				'token_hash'    => Security::download_digest( $raw_token, $release_id ),
 				'csrf_hash'     => null,
 				'otp_verified'  => 1,
 				'attempt_count' => 0,
@@ -2667,9 +2673,9 @@ final class Admin {
 		$download_url = add_query_arg(
 			array(
 				'aperture' => 'download',
-				'token'    => $raw_token,
+				'token'    => $raw_token . '.' . $release_id,
 			),
-			home_url( '/' )
+			Security::private_home_url()
 		);
 		set_transient( 'ap_dl_link_' . $project_id . '_' . $uid, $download_url, 10 * MINUTE_IN_SECONDS );
 
@@ -2714,57 +2720,37 @@ final class Admin {
 		);
 	}
 
-	/**
-	 * Guard project detail access.
-	 *
-	 * Runs on admin_init, before the admin header is printed, so a denial
-	 * can still send a real HTTP status: wp_die() called from inside the
-	 * rendered page cannot change the response code once output has begun.
-	 * The render path keeps its own identical check as defense in depth.
-	 *
-	 * @return void
-	 */
+	/** Guard registered Studio screens before WordPress resolves menu permissions. */
 	public static function guard_project_detail_access(): void {
-		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( (string) $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check; no state is changed by this guard.
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only menu routing.
+		if ( ! in_array( $page, array( 'aperture-setup', 'aperture-settings', 'aperture-project-new', 'aperture-projects' ), true ) ) {
+			return;
+		}
+		Security::require_secure_transport();
+		Security::send_private_nocache_headers();
+		$allowed = match ( $page ) {
+			'aperture-setup' => self::can_claim() || self::can_configure(),
+			'aperture-settings' => Security::can_manage_settings(),
+			'aperture-project-new' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
+			default => current_user_can( Security::CAP_PROJECTS ),
+		};
+		if ( ! $allowed ) {
+			Security::deny( 'capability_denied' );
+		}
 		if ( 'aperture-projects' !== $page ) {
 			return;
 		}
-		$project_id = isset( $_GET['project_id'] ) ? absint( $_GET['project_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check; the render path re-validates the same ID.
-		if ( 0 === $project_id ) {
-			return;
+		$action = isset( $_GET['action'] ) ? sanitize_key( wp_unslash( $_GET['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only project routing.
+		$tab    = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only tab guard.
+		if ( ( 'new' === $action && ! Security::is_owner() ) || ( 'payments' === $tab && ! Security::can_manage_payments() ) ) {
+			Security::deny( 'capability_denied' );
 		}
-		if ( ! current_user_can( Security::CAP_PROJECTS ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-		$project = self::load_project( $project_id );
-		if ( null === $project ) {
-			wp_die( esc_html__( 'Project not found.', 'aperture-core' ), esc_html__( 'Not Found', 'aperture-core' ), array( 'response' => 404 ) );
-		}
-		if ( ! Security::can_access_project( $project ) ) {
-			Security::audit( 'user:' . get_current_user_id(), 'project.view', 'project:' . $project_id, 'deny', 'unauthorized' );
-			wp_die( esc_html__( 'You do not have permission to access this project.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
-		}
-	}
-
-	/**
-	 * Guard setup wizard access.
-	 *
-	 * The wizard page stays registered after onboarding completes (only
-	 * its sidebar entry is hidden), so menu.php authorizes the route and
-	 * this admin_init guard — like the project-detail guard — answers a
-	 * direct visit with a real 403 before any output. The same 403 answers
-	 * users without manage_options. The render path keeps its identical
-	 * check as defense in depth.
-	 *
-	 * @return void
-	 */
-	public static function guard_setup_wizard_access(): void {
-		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( (string) $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check; no state is changed by this guard.
-		if ( 'aperture-setup' !== $page ) {
-			return;
-		}
-		if ( self::onboarding_complete() || ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Unauthorized.', 'aperture-core' ), esc_html__( 'Forbidden', 'aperture-core' ), array( 'response' => 403 ) );
+		$id = isset( $_GET['project_id'] ) ? filter_var( wp_unslash( $_GET['project_id'] ), FILTER_VALIDATE_INT ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only identifier validated below.
+		if ( null !== $id ) {
+			if ( ! is_int( $id ) || 1 > $id ) {
+				Security::deny( 'project_scope_denied' );
+			}
+			self::require_project( $id );
 		}
 	}
 
