@@ -159,7 +159,7 @@ The table names combine the site prefix and `aperture_` with `clients`, `project
 
 ### Isolated upload prototype
 
-These tested rules now run under `ApertureCore\Upload`. [Host](../../src/Upload/Host.php) verifies the injected profile. [Sessions](../../src/Upload/Sessions.php) checks current access, reserves capacity and serializes recovery, confirmation and cancellation. [Uploads](../../src/Upload/Uploads.php) owns the REST callbacks and Projects controls. Local bridges a bounded body to its checked stream and reports available space.
+These tested rules now run under `ApertureCore\Upload`. [Host](../../src/Upload/Host.php) verifies the injected profile. [Sessions](../../src/Upload/Sessions.php) checks current access, reserves capacity and serializes recovery, confirmation and cancellation. [Uploads](../../src/Upload/Uploads.php) owns the REST callbacks and Projects controls. Local keeps the sealed file locked through validation and commitment. [Cron](../../src/Upload/Cron.php) dispatches validation and daily removal. [Jpeg](../../src/Upload/Jpeg.php) checks the worker policy, manifest, signature, MIME type and dimensions. Sessions records the result and reuses the cancellation checks for cleanup.
 
 | File and methods | Values |
 | --- | --- |

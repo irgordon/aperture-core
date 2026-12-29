@@ -103,7 +103,7 @@ The [browser walkthrough](../../tests/Integration/studio.py) exercises the actua
 
 [UploadPrototypeTest.php](../../tests/Unit/UploadPrototypeTest.php) reuses the existing PHPUnit suite, exercising the same rules as the uploader. Cases cover the plan ceiling and exact final chunk, empty input, malformed types and hexadecimal manifest, normalized creation metadata, measured chunk replay/conflict, confirmation cursor and deadline refresh, completion field and index checks, one-step completion, stale counts, busy and blocked decisions, exhausted starts, expiry precedence, sealed replay and cancellation. The fixture uses supplied hexadecimal manifests, binary body digests, state and time, not a network, database, clock or filesystem. These checks do not establish live replay safety, containment or decoder admission. See the [scope exception](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic).
 
-The disposable [browser lab](../../tests/Integration/lab.py) interrupts one transfer, holds a competing session lock across an unconfirmed append, resumes from the database cursor, checks exact bytes and cancels the pending transfer. It uses a JPEG from the pinned WordPress distribution.
+The disposable [browser lab](../../tests/Integration/lab.py) interrupts one transfer, holds a competing session lock across an unconfirmed append, resumes from the database cursor, checks exact bytes and cancels the pending transfer. It also runs the registered WP-Cron callbacks, checks the live Accepted result and replayed receipt, rejects a truncated copy, and confirms that daily cleanup preserves the accepted original. It uses a JPEG from the pinned WordPress distribution.
 
 ## Reporting the next run
 
