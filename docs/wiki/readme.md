@@ -58,3 +58,6 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0014 reference evidence addendum](../adr/0014-reference-evidence-addendum.md) | Host containment criteria and bounded reference-export decoder |
 | [0015](../adr/0015-storage-upload-protocol.md) | Private storage interface, upload protocol, deferred evidence and v0.3.0 verification |
 | [0015 implementation addendum](../adr/0015-implementation-addendum.md) | Local provider, handle identity, guarded deletion and error contract |
+| [0019](../adr/0019-studio-authorization.md) | Studio request checks, owner and staff permissions, release restoration and verification |
+| [0019 addendum](../adr/0019-portal-binding-addendum.md) | Client sessions, release access, device verification and privacy erasure |
+| [0019 Step 4](../adr/0019-client-csrf-addendum.md) | Session-specific form tokens, origin validation and allowance protection |
