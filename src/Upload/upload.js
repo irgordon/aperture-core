@@ -52,8 +52,14 @@
 			}
 			if ( label ) {
 				const cancel = row.querySelector( '[data-cancel]' );
-				row.replaceChildren( label + ' ', cancel );
+				const result = document.createElement( 'span' );
+				result.setAttribute( 'aria-live', 'polite' );
+				row.replaceChildren( label + ' ', result );
+				if ( cancel ) {
+					row.append( ' ', cancel );
+				}
 			}
+			return row;
 		}
 
 		async function send( path, method = 'GET', payload ) {
@@ -87,6 +93,35 @@
 			return data;
 		}
 
+		// Poll briefly. A reload also shows the persisted decision on a quiet site.
+		async function watch( row ) {
+			for ( let i = 0; i < 15; i++ ) {
+				await sleep( 4000 + i * 1000 );
+				if ( ! row.isConnected || document.hidden ) {
+					continue;
+				}
+				let result;
+				try {
+					result = await send( 'uploads/' + row.dataset.ref );
+				} catch {
+					return;
+				}
+				if ( result.state === 'validating' ) {
+					continue;
+				}
+				if ( [ 'committed', 'rejected' ].includes( result.state ) ) {
+					row.querySelector( 'span' ).textContent = d[ result.state ];
+					if ( ! result.cleanup_pending ) {
+						row.querySelector( '[data-cancel]' )?.remove();
+					}
+					if ( message.dataset.pendingUpload === row.dataset.ref ) {
+						message.textContent = '';
+					}
+				}
+				return;
+			}
+		}
+
 		async function transfer( ref ) {
 			const file = fileInput.files[ 0 ];
 			if ( ! file || ! file.size || file.size > Number( d.limit ) || ! /\.jpe?g$/i.test( file.name ) ) {
@@ -101,8 +136,8 @@
 				const server = await send( 'uploads/' + ( ref || plan.ref ) );
 				if ( server.project !== Number( d.project ) || server.state !== 'receiving' ) {
 					await store( key, null );
-					if ( server.state === 'validating' ) {
-						message.textContent = d.pending;
+					if ( [ 'validating', 'committed', 'rejected' ].includes( server.state ) ) {
+						message.textContent = server.state === 'validating' ? d.pending : d[ server.state ];
 						return;
 					}
 					throw { code: 'closed' };
@@ -146,6 +181,12 @@
 					}
 					const path = 'uploads/' + plan.ref;
 					let state = await send( path );
+					if ( [ 'committed', 'rejected' ].includes( state.state ) ) {
+						await store( key, null );
+						showTransfer( plan.ref, file.name ).textContent = file.name + ' ' + d[ state.state ];
+						message.textContent = '';
+						return;
+					}
 					if ( state.project !== Number( d.project ) || state.chunk_bytes !== chunk ||
 						state.total_bytes !== file.size || state.digests?.join() !== digests.join() ) {
 						throw { code: 'mismatch' };
@@ -167,13 +208,14 @@
 					if ( state.state === 'receiving' ) {
 						state = await send( path + '/complete', 'POST', { expected_step: 'seal', expected_attempts: 0 } );
 					}
-					if ( state.state !== 'validating' ) {
+					if ( state.state !== 'validating' && state.state !== 'committed' ) {
 						throw { code: 'closed' };
 					}
 					await store( key, null );
 					message.textContent = ( d.pending + ' ' + warning ).trim();
 					fileInput.value = '';
-					showTransfer( plan.ref, file.name );
+					message.dataset.pendingUpload = plan.ref;
+					watch( showTransfer( plan.ref, file.name ) );
 					return;
 				} catch ( error ) {
 					if ( ! error.retry || retries >= 3 || error.wait > 60000 ) {
@@ -183,6 +225,11 @@
 					retries++;
 				}
 			}
+		}
+
+		const pending = panel.querySelector( '[data-state="validating"]' );
+		if ( pending ) {
+			watch( pending );
 		}
 
 		panel.addEventListener( 'click', async ( event ) => {
@@ -200,6 +247,7 @@
 			active = true;
 			paused = false;
 			message.textContent = '';
+			delete message.dataset.pendingUpload;
 			const row = button.closest( '[data-ref]' );
 			try {
 				if ( button.hasAttribute( 'data-cancel' ) ) {
