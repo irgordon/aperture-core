@@ -105,6 +105,7 @@ class Site:
         for key in ("WP_HTTP_BLOCK_EXTERNAL", "DISABLE_WP_CRON", "AUTOMATIC_UPDATER_DISABLED",
                     "APERTURE_TEST_GRANT", "APERTURE_TEST_ROLE", "APERTURE_TEST_LAB"):
             cfg += f"define('{key}', true);\n"
+        cfg += "if (is_file(dirname(__DIR__) . '/transfer.php')) { require dirname(__DIR__) . '/transfer.php'; }\n"
         cfg += "require_once __DIR__ . '/wp-settings.php';\n"
         (self.root / "wp-config.php").write_text(cfg)
 
@@ -115,6 +116,7 @@ class Site:
             with socket.create_connection(address, timeout=.3):
                 return True
         args = ["php", "-d", "sendmail_path=/bin/true", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
+                "-d", "memory_limit=512M", "-d", "opcache.enable=0",
                 "-d", "display_errors=0", "-S", address[0] + ":" + str(address[1]), "-t", str(self.root)]
         with background(args, self.tmp / "php.log") as server:
             wait_ready(server, ready)
@@ -317,6 +319,108 @@ class Site:
         self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "
                  "SELECT 20,ID,UTC_TIMESTAMP() FROM wp_users WHERE user_login='assistantuser'")
         self.visibility(owner, staff)
+
+    def transfer(self, owner):
+        """Interrupt after the first sync and recover only unconfirmed bytes."""
+        profile = self.tmp / "transfer.php"
+        sample = (self.root / "wp-content/themes/ipsum/screenshot.jpg").read_bytes()
+        chunk = len(sample) // 3
+        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+            root = Path(directory)
+            pin = root.stat()
+            fixture = f"""<?php
+header('X-Aperture-Transfer: configured');
+define('APERTURE_PRIVATE_ROOT','{root}');
+define('APERTURE_UPLOAD_LAB', [
+    'trusted'=>true, 'served'=>['{self.root}'], 'revision'=>'test', 'quota'=>100000000, 'scratch'=>10000000,
+    'chunk'=>{chunk}, 'file'=>10000000, 'approval'=>[
+        'site'=>WP_SITEURL, 'revision'=>'test', 'uid'=>{os.getuid()}, 'group'=>null,
+        'dev'=>{pin.st_dev}, 'ino'=>{pin.st_ino}, 'root_id'=>'{hashlib.sha256(directory.encode()).hexdigest()}'
+    ]
+]);
+"""
+            profile.write_text(fixture)
+            try:
+                page = owner.goto(PROJECTS)
+                panel = owner.locator(".aperture-upload").first
+                check(page.headers.get("x-aperture-transfer") == "configured", "Fresh disposable profile loaded")
+                paused = "Uploads paused." in owner.locator("body").inner_text()
+                check(page.ok and panel.count() == 1, f"Disposable uploader rendered (HTTP {page.status}, paused={paused})")
+                data = {"name": "sample.jpeg", "mimeType": "image/jpeg", "buffer": sample}
+                panel.locator("input").set_input_files(data)
+                # Make only the disposable root unwritable after admission, before create().
+                fault = self.root / "wp-content/mu-plugins/fail-create.php"
+                fault.write_text("""<?php
+add_filter('query', static function ($sql) {
+    if (str_starts_with($sql, 'INSERT INTO `wp_aperture_upload_sessions`')) {
+        chmod(APERTURE_PRIVATE_ROOT, 0500);
+    }
+    return $sql;
+});
+""")
+                try:
+                    with owner.expect_response("**/projects/*/uploads") as failed:
+                        panel.locator("[data-start]").click()
+                    panel.get_by_text("Transfer paused.", exact=False).wait_for()
+                    check(failed.value.status == 503 and root.stat().st_mode & 0o777 == 0o500
+                          and self.sql("SELECT COUNT(*) FROM wp_aperture_upload_sessions") == "0",
+                          "Failed creation releases the reservation before retry")
+                finally:
+                    root.chmod(0o700)
+                    fault.unlink()
+                owner.route("**/chunks/1", lambda route: route.abort())
+                with owner.expect_request("**/chunks/1"):
+                    panel.locator("[data-start]").click()
+                owner.reload()
+                owner.unroute("**/chunks/1")
+                ref, cursor = self.sql("SELECT LOWER(HEX(upload_ref)),next_index FROM wp_aperture_upload_sessions").split()
+                obj, = root.iterdir()
+                check(cursor == "1" and obj.read_bytes() == sample[:chunk], "First chunk confirmed before reload")
+                # Reproduce a synced append whose cursor has not yet committed.
+                lock = hashlib.sha256(("wp_aperture_upload_sessions:" + ref).encode()).hexdigest()
+                with sp.Popen([self.cli, *self.client, "-BN", "--unbuffered"], stdin=sp.PIPE, stdout=sp.PIPE) as other:
+                    try:
+                        other.stdin.write(f"SELECT GET_LOCK('{lock}',0);\n".encode())
+                        other.stdin.flush()
+                        check(other.stdout.readline().strip() == b"1", "Competing writer holds session lock")
+                        with obj.open("ab") as stream:
+                            stream.write(sample[chunk:2 * chunk])
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                        url = panel.get_attribute("data-base") + "uploads/" + ref
+                        headers = {"X-WP-Nonce": panel.get_attribute("data-nonce"), "Content-Type": "application/octet-stream"}
+                        busy = owner.request.put(url + "/chunks/1", headers=headers, data=sample[chunk:2 * chunk])
+                        check(busy.status == 409 and busy.json()["code"] == "busy" and obj.stat().st_size == 2 * chunk
+                              and self.sql("SELECT next_index FROM wp_aperture_upload_sessions") == "1",
+                              "A competing retry cannot truncate an in-flight append or advance the cursor")
+                    finally:
+                        other.stdin.close()
+                sent = []
+                def record(request):
+                    if request.method == "PUT":
+                        sent.append(int(request.url.rsplit("/", 1)[1]))
+                owner.on("request", record)
+                panel.locator("input").set_input_files(data)
+                panel.locator("[data-resume]").click()
+                panel.get_by_text("Uploaded. Awaiting validation.", exact=True).wait_for(timeout=15000)
+                owner.remove_listener("request", record)
+                check(sent == list(range(1, (len(sample) + chunk - 1) // chunk)) and obj.read_bytes() == sample
+                      and self.sql("SELECT state FROM wp_aperture_upload_sessions") == "validating"
+                      and self.sql("SELECT COUNT(*) FROM wp_aperture_images") == "0",
+                      "Reload sends only missing chunks, recovers the interrupted tail and seals without publication")
+                self.sql("UPDATE wp_aperture_upload_sessions SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE")
+                owner.reload()
+                row = panel.locator(f'[data-ref="{ref}"]')
+                check("Expired" in row.inner_text() and not row.locator("[data-resume]").count(),
+                      "Expired reservation stays visible for cancellation only")
+                owner.once("dialog", lambda dialog: dialog.accept())
+                row.locator("[data-cancel]").click()
+                row.wait_for(state="detached")
+                check(not obj.exists() and self.sql("SELECT state,reserved_bytes FROM wp_aperture_upload_sessions").split()
+                      == ["expired", "0"], "Cancellation reclaims the expired reservation without changing its outcome")
+            finally:
+                profile.unlink()
+                owner.goto(PROJECTS)
 
     def deleted_helper(self):
         self.sql("INSERT INTO wp_aperture_project_members(project_id,user_id,created_at) "

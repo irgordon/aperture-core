@@ -335,6 +335,8 @@ def run(browser, base, shots=None, lab=None):
     details = staff.locator("body").inner_text()
     check("Winter portraits" in details and "Example Client" not in details and "client@example.org" not in details,
           "Assigned helper sees work details only")
+    if lab and not previous and not baseline:
+        lab.transfer(owner)
     form("member.removed").locator("button").click()
     check(owner.request.post(POST, form=assignment).ok, "Identical assignment retry accepted")
     staff.goto(PROJECTS)

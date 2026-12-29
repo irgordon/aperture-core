@@ -5,7 +5,7 @@
  * @package ApertureCore
  */
 
-namespace ApertureCore\Prototype\Upload;
+namespace ApertureCore\Upload;
 
 use RuntimeException;
 

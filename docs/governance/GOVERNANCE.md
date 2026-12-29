@@ -13,9 +13,16 @@ The studio owner decides what the plugin does, which risks the studio accepts an
 
 ## Decisions that need a record
 
-Before a significant change, write an architectural decision record under `docs/adr/`. Describe the context, decision, consequences, approval scope and rollback or migration plan. Obtain owner approval before changing schemas, stored formats, migrations, public interfaces, hooks, workflows, authentication, token binding, encryption, file formats, integrations, dependencies, runtime requirements or distribution trust. Obtain separate permission before changing the coding standard or PHP ruleset.
+| Change | Review |
+| --- | --- |
+| Implementation inside approved scope | Pull request and applicable CI |
+| Routine fixes, tests, documentation and minor enhancements | Normal review |
+| New user workflow | One owner approval covering design and implementation |
+| Schema, migration, stored format, public contract or security boundary | Decision record and explicit owner approval |
+| New dependency, integration or runtime requirement | Explicit owner approval |
+| Publication, deployment or destructive data operation | Separate explicit owner authorization |
 
-Routine corrections, tests and documentation use normal review. Design approval covers only the decision recorded. Record the authorized scope before implementation. Publishing, changing a live site and deleting data each require separate owner authorization.
+Record significant decisions, scope, consequences and reversal in the relevant ADR. One approval can cover the workflow, hooks and implementation together. Reopen only material changes to scope or risk. Authentication, token binding, encryption, file acceptance and distribution trust are security boundaries. Changes to the coding standard or PHP ruleset still require separate permission. Track current progress only in the [roadmap](../product/ROADMAP.md).
 
 ## Security decisions
 

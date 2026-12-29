@@ -5,7 +5,7 @@
  * @package ApertureCore
  */
 
-namespace ApertureCore\Prototype\Upload;
+namespace ApertureCore\Upload;
 
 use RuntimeException;
 
@@ -115,6 +115,7 @@ final readonly class Request_Fields {
 	 * Map approved refusal labels without performing transport or authorization.
 	 *
 	 * @param string $reason Internal refusal label.
+	 * @return 400|404|409|503
 	 * @throws RuntimeException Unknown refusal.
 	 */
 	public static function error_status( string $reason ): int {

@@ -309,6 +309,45 @@ final class Local implements Provider {
 	}
 
 	/**
+	 * Report free space on the approved volume.
+	 *
+	 * @throws Storage_Error Unavailable volume.
+	 */
+	public function available(): int {
+		$this->verify_root( $this->approval );
+		$bytes = self::native( static fn() => disk_free_space( self::root() ) );
+		if ( false === $bytes ) {
+			throw new Storage_Error( 'io_failure' );
+		}
+		return (int) $bytes;
+	}
+
+	/**
+	 * Bridge a verified, bounded WordPress request to the stream API.
+	 *
+	 * @param File_Identity $file Confirmed prefix.
+	 * @param string        $body Verified bytes.
+	 * @throws Storage_Error Buffer unavailable.
+	 */
+	public function append_body( File_Identity $file, string $body ): File_Identity {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- ADR 0014 keeps the checked append in this adapter. Never spill to public temp.
+		$stream = self::native( static fn() => fopen( 'php://memory', 'w+b' ) );
+		if ( ! $stream ) {
+			throw new Storage_Error( 'io_failure' );
+		}
+		try {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- ADR 0014 passes only this bounded memory stream to the locked writer.
+			if ( strlen( $body ) !== self::native( static fn() => fwrite( $stream, $body ) ) || ! rewind( $stream ) ) {
+				throw new Storage_Error( 'io_failure' );
+			}
+			return $this->append( $file->key, $file, $file->size, $stream, strlen( $body ) );
+		} finally {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- ADR 0014 limits the stream lifetime to this operation.
+			fclose( $stream );
+		}
+	}
+
+	/**
 	 * Require one bounded nonempty read.
 	 *
 	 * @param resource $stream Input.

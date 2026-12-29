@@ -228,6 +228,14 @@ final readonly class Records {
 				$project = $this->db->insert_id;
 				return $audit->append( $project, $project, 1 );
 			case 'project.updated':
+				if ( '2' === $this->db->option( 'aperture_schema_version' ) && $this->db->rows(
+					"SELECT id FROM %i WHERE project_id=%d AND client_id<>%d AND state IN ('receiving','validating') AND expires_at>UTC_TIMESTAMP() LIMIT 1",
+					$this->db->prefix . 'upload_sessions',
+					$project,
+					$client
+				) ) {
+					throw new RuntimeException( 'upload_active' );
+				}
 				$this->db->change(
 					'UPDATE %i SET client_id=%d,title=%s,version=version+1,updated_at=UTC_TIMESTAMP() WHERE id=%d',
 					$projects,

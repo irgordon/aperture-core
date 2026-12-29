@@ -1,8 +1,14 @@
 # Uploads · Approved design for 0.3.0
 
-The owner approved [ADR 0006](../adr/0006-private-uploads.md) as a design only. The [active plugin](STUDIO-GUIDE.md) uses schema 1 and has no uploader. See the [development checkpoint](../adr/0011-verification-addendum.md).
+See the [roadmap](../product/ROADMAP.md) for status. On a configured disposable site, open Projects, choose a JPEG on a draft and select **Upload or retry**. After a reload select the same file and choose **Resume**. **Awaiting validation** means private bytes only. No image is ready. Cancel test transfers after use.
 
-## What the photographer would see
+### Disposable configuration
+
+Use schema 2, a secure browser context, a dedicated private volume and a local or development WordPress environment. The [loopback lab](../../tests/Integration/lab.py) shows the temporary configuration. Set `APERTURE_PRIVATE_ROOT` and inject `APERTURE_UPLOAD_LAB` only after checking writers, ACLs, denied direct access, all served paths, private request buffering and upstream body and rate limits. Use a non-root service account, owner-only permissions and a constant pinned approval. Never regenerate the approval from a live path on each request.
+
+Supply the reviewed `served` roots, `revision`, `trusted` assertion and byte values for `quota`, `scratch`, `file` and `chunk` after reserving overhead. Pin the site URL, revision, UID, null group, canonical root SHA-256, device and inode in `approval`. Change the revision when mappings change. The lab uses generated settings for one disposable site only. No production fallback. Disable the fixture to withdraw access. Keep private bytes and reservations together if a transfer needs recovery.
+
+## Full milestone design
 
 | Situation | Action | What Aperture would keep |
 | --- | --- | --- |
@@ -15,7 +21,7 @@ The owner approved [ADR 0006](../adr/0006-private-uploads.md) as a design only. 
 | Cancel | Cancel an unfinished transfer. | Saved originals remain intact. Temporary bytes count toward storage until removed. |
 | Access changes | Ask the photographer to review the assignment. | A new assignment requires a new transfer. A helper cannot continue another person's upload. |
 
-An upload expires after 24 hours without new confirmed bytes. Checking a completed upload has its own 24-hour deadline. The daily cleanup removes abandoned files only after checking they are safe to remove. Cleanup may mark a step as rejected after two interrupted starts. It never checks file contents or decodes an image to advance the upload. Health reports overdue cleanup. A quiet site needs the host scheduler to trigger WP-Cron.
+An upload expires after 24 hours without a newly confirmed chunk. Sealing starts a separate 24-hour validation deadline. Expiry stops the transfer but leaves its space reserved. In **Projects**, choose **Cancel upload** on an expired transfer to remove the private file and release its reservation. If removal fails, the reservation stays visible for another attempt. Daily WP-Cron cleanup is planned for Increment B.
 
 A TIFF with an embedded preview may need a flattened export. The [preview rule](../adr/0006-private-uploads.md#decoder-and-tiff-compatibility) remains provisional. For the first comparison, use non-client TIFFs from Lightroom, Photoshop and the studio’s cameras alongside a genuine multipage file. Record the export settings and how the decoder identifies the primary image and any previews before deciding which files to accept.
 
@@ -23,7 +29,7 @@ The file limit is **200 MB (200,000,000 bytes)**. A site or host can lower it. A
 
 ## Maintainer reference
 
-After authorization, assess [safe file opening](../adr/0006-private-uploads.md#private-file-opening-prototype) alongside the TIFF comparison before adding any tables. If the hosting setup cannot prevent a link change from redirecting a file operation, keep that location disabled.
+Assess [safe file opening](../adr/0006-private-uploads.md#private-file-opening-prototype) alongside the TIFF comparison before closing 0.3.0. If the hosting setup cannot prevent a link change from redirecting a file operation, keep that location disabled.
 
 The [PHP reference](SYMBOLS.md) remains the inventory of implemented code. The following existing methods would be reused.
 
@@ -38,7 +44,7 @@ The [PHP reference](SYMBOLS.md) remains the inventory of implemented code. The f
 
 ### Design reference
 
-These identifiers describe the approved design. No PHP classes, methods or stored keys have been added to the runtime.
+These identifiers describe the approved design. Some apply to later validation and setup work.
 
 | Name | Meaning |
 | --- | --- |
@@ -53,9 +59,9 @@ These identifiers describe the approved design. No PHP classes, methods or store
 | `expected_step`, `expected_attempts` | [Completion request](../adr/0006-private-uploads.md#completion-contract) naming the intended step and the last observed start count. The reply reports the saved state, step and count, plus `public_ref` only after commitment. |
 | `validation_step`, `validation_attempts` | Current step, either `integrity` or `decode`, and the number of starts recorded before doing that work. Two starts per step. |
 | `public_ref` | Unique random 16-byte image reference, independent of the private key and internal ID. Every lookup still requires authorization. |
-| `aperture_cleanup_uploads` | Daily WP-Cron hook for expired transfers and pending file removal. |
+| `aperture_cleanup_uploads` | Planned for Increment B. Daily WP-Cron cleanup of expired transfers and pending removals. |
 | `image.committed` | Planned owner-visible audit action after a successful save. |
 
-The [isolated upload prototype](SYMBOLS.md#isolated-upload-prototype) checks the defined plan and completion rules only, outside the package. See the [owner-approved exception and open protocol decisions](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic). At runtime implementation, document the actual WPCS names and responsibilities in the PHP reference. Record measured test results separately in the [unit test summary](UNIT-TESTS.md) and ADR.
+See the [transfer implementation](SYMBOLS.md#isolated-upload-prototype) and [checks](UNIT-TESTS.md).
 
 [Back to the wiki](readme.md)

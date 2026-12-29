@@ -2,9 +2,9 @@
 
 Version history. See the [decision records](docs/wiki/readme.md#decision-records) for architectural decisions, engineering details and verification evidence.
 
-## 0.3.0 · December 28, 2026
+## 0.3.0 · December 29, 2026
 
-- Add private local storage for verified file operations. Photo uploads remain unavailable.
+- Add private local storage and resumable JPEG transfers on configured test sites. Images await validation.
 
 ## 0.2.7 · December 28, 2026
 
