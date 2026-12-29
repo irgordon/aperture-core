@@ -449,6 +449,24 @@ def main():
         os.environ["APERTURE_PREVIOUS_ZIP"] = str(args.previous.resolve(strict=True))
     else:
         os.environ.pop("APERTURE_PREVIOUS_ZIP", None)
+    if not args.baseline and not args.previous:
+        # Use a private parent, never a shared writable ancestor such as /tmp.
+        with tempfile.TemporaryDirectory(dir=Path.home()) as parent:
+            root = Path(parent) / "private"
+            root.mkdir(mode=0o700)
+            (root / ("b" * 64)).symlink_to(HERE / "storage.php")
+            (root / ("c" * 64)).mkdir()
+            command = ["php", "-d", "display_errors=1", str(HERE / "storage.php"), str(root)]
+            result = sp.run(command, input=b"firsttail", capture_output=True)
+            check(result.returncode == 0 and not result.stderr and result.stdout == b"OK",
+                  "Private streams, recovery, locks, modes, containment and guarded cleanup")
+            root.chmod(0o500)
+            try:
+                execute(*command, "root_unwritable")
+            finally:
+                root.chmod(0o700)
+            root.rename(Path(parent) / "offline")
+            execute(*command, "root_missing")
     with tempfile.TemporaryDirectory(prefix="aperture-") as name, sync_playwright() as automation:
         site = Site(Path(name), PACKAGE, args.mysql, args.latin1)
         print("Candidate SHA-256", hashlib.sha256(PACKAGE.read_bytes()).hexdigest())
