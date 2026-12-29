@@ -91,8 +91,8 @@ final class Media {
 			return new \WP_Error( 'pixel_budget', __( 'Image exceeds the 25-megapixel shared-hosting safety budget. Resize locally before uploading.', 'aperture-core' ) );
 		}
 
-		if ( 'image/tiff' === $mime && ! class_exists( \Imagick::class ) ) {
-			return new \WP_Error( 'tiff_unsupported', __( 'This shared host only has GD enabled; export JPEG or PNG locally before uploading.', 'aperture-core' ) );
+		if ( 'image/tiff' === $mime && ! imagick_tiff_available() ) {
+			return new \WP_Error( 'tiff_unsupported', __( 'TIFF processing is unavailable; export JPEG or PNG locally before uploading.', 'aperture-core' ) );
 		}
 
 		$ext            = self::ALLOWED_MIMES[ $mime ];
