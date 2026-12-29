@@ -16,6 +16,7 @@
 namespace ApertureCore;
 
 use ApertureCore\Projects\Records;
+use ApertureCore\Upload\Uploads;
 use ApertureCore\WordPress\Admin;
 use ApertureCore\WordPress\Database;
 use ApertureCore\WordPress\Schema;
@@ -128,6 +129,16 @@ if ( '' === aperture_requirement() ) {
 	require_once __DIR__ . '/src/WordPress/Studio.php';
 	require_once __DIR__ . '/src/WordPress/Admin.php';
 
+	require_once __DIR__ . '/src/Upload/Chunk_Plan.php';
+	require_once __DIR__ . '/src/Upload/Request_Fields.php';
+	require_once __DIR__ . '/src/Upload/Session_Rules.php';
+	require_once __DIR__ . '/src/Upload/Host.php';
+	require_once __DIR__ . '/src/Upload/Sessions.php';
+	require_once __DIR__ . '/src/Upload/Uploads.php';
+
+	if ( Uploads::enabled() ) {
+		add_action( 'rest_api_init', array( Uploads::class, 'routes' ) );
+	}
 	add_action( 'deleted_user', __NAMESPACE__ . '\\aperture_user_deleted' );
 }
 
