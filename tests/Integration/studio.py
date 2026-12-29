@@ -5,7 +5,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-PACKAGE = Path(__file__).resolve().parents[2] / "dist" / "aperture-core-0.2.6.zip"
+PACKAGE = Path(__file__).resolve().parents[2] / "dist" / "aperture-core-0.2.7.zip"
 PROJECTS = "/wp-admin/admin.php?page=aperture-core"
 HEALTH = PROJECTS + "-health"
 SETTINGS = PROJECTS + "-settings"
@@ -226,7 +226,7 @@ def run(browser, base, shots=None, lab=None):
         owner.locator(".update-from-upload-overwrite").click()
         owner.goto("/wp-admin/plugins.php")
         row = owner.locator('tr[data-slug="aperture-core"]').first
-        check("0.2.6" in row.inner_text() and row.locator(".deactivate").count() == 1, "WordPress replaced the active version")
+        check("0.2.7" in row.inner_text() and row.locator(".deactivate").count() == 1, "WordPress replaced the active version")
     if baseline and lab:
         lab.verify_baseline()
     if lab:

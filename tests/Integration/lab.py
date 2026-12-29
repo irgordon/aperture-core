@@ -139,7 +139,7 @@ class Site:
         receipts, options = self.before_upgrade
         check("studio.updated" in receipts and all(key in options for key in
               ("aperture_owner_id", "aperture_schema_version", "aperture_studio")),
-              "Populated v0.2.3 baseline before replacement")
+              "Populated schema 1 baseline before replacement")
 
     def verify_baseline(self):
         check(self.baseline_state() == self.before_upgrade,
@@ -148,7 +148,13 @@ class Site:
     def lifecycle(self, owner, staff):
         self.verify()
         marker = "SELECT option_value FROM wp_options WHERE option_name='aperture_schema_version'"
-        check(self.sql(marker) == "1", "Schema ready before interruption")
+        if os.getenv("APERTURE_BASELINE_ZIP") or os.getenv("APERTURE_PREVIOUS_ZIP"):
+            check(owner.request.get(PROJECTS).ok and self.sql(marker) == "1", "Active replacement keeps schema 1 usable")
+            return
+        check(self.sql(marker) == "2", "Fresh activation completes schema 2")
+        for table in ("upload_sessions", "images", "variants"):
+            check(self.sql(f"SELECT COUNT(*) FROM wp_aperture_{table}") == "0", "Empty " + table)
+            self.sql(f"RENAME TABLE wp_aperture_{table} TO lab_original_{table}")
         self.sql("UPDATE wp_options SET option_value='0' WHERE option_name='aperture_schema_version'")
         if self.latin1:
             check(self.sql("SELECT COUNT(*) FROM wp_aperture_project_members") == "0", "Disposable member table empty")
@@ -165,7 +171,7 @@ class Site:
         if self.latin1:
             check(not self.sql("SHOW TABLES LIKE 'wp_aperture_project_members'"), "Only an explicit retry may create a missing table")
         for _ in range(2):
-            check(owner.request.post(POST, form=data).ok and self.sql(marker) == "1",
+            check(owner.request.post(POST, form=data).ok and self.sql(marker) == "2",
                   "Authorized retry leaves verified schema ready")
         if self.latin1:
             check(self.sql("SHOW TABLES LIKE 'wp_aperture_project_members'") == "wp_aperture_project_members",
@@ -234,6 +240,37 @@ class Site:
         self.pages(owner, staff)
         self.deleted_helper()
         self.snapshot(owner, staff)
+
+        if os.getenv("APERTURE_BASELINE_ZIP"):
+            self.upgrade(owner, staff)
+
+    def preserved(self):
+        rows = [self.sql(f"SELECT * FROM wp_aperture_{table} ORDER BY id")
+                for table in ("clients", "projects", "project_members")]
+        rows.append(self.sql("SELECT option_name,HEX(option_value) FROM wp_options WHERE option_name IN "
+                             "('aperture_owner_id','aperture_owner_state','aperture_studio','wp_user_roles') ORDER BY option_name"))
+        rows.append(self.sql("SELECT user_id,HEX(meta_value) FROM wp_usermeta WHERE meta_key='wp_capabilities' ORDER BY user_id"))
+        rows.append(self.baseline_state()[0])
+        return rows
+
+    def upgrade(self, owner, staff):
+        self.original = self.preserved()
+        version = "SELECT option_value FROM wp_options WHERE option_name='aperture_schema_version'"
+        marker = "SELECT option_value FROM wp_options WHERE option_name='aperture_schema_upgrade'"
+        owner.goto("/wp-admin/")
+        retry = owner.locator('form:has(input[value="aperture_retry"])').first
+        data = retry.evaluate("el => Object.fromEntries(new FormData(el))")
+        check(self.sql(version) == "1" and not self.sql(marker), "Dashboard leaves upgrade optional")
+        check(owner.request.post(POST + "?aperture_lab_fail_read=finalize", form=data).status == 409 and
+              self.sql(version) == "2" and self.sql(marker) == "1-to-2", "Interrupted finalization retains marker")
+        check(not staff.request.get(PROJECTS).ok, "Studio paused while finalization is pending")
+        self.sql("RENAME TABLE wp_aperture_variants TO lab_hidden_variants")
+        check(owner.request.post(POST, form=data).status == 409 and self.sql(marker) == "1-to-2" and
+              not self.sql("SHOW TABLES LIKE 'wp_aperture_variants'"), "Finalization refuses a missing table")
+        self.sql("RENAME TABLE lab_hidden_variants TO wp_aperture_variants")
+        check(owner.request.post(POST, form=data).ok and not self.sql(marker) and self.sql(version) == "2" and
+              self.preserved() == self.original, "Resume preserves studio records, grants and receipts")
+        self.visibility(owner, staff)
 
     def pages(self, owner, staff):
         def series(start, end):
@@ -328,6 +365,15 @@ class Site:
         self.sql("CREATE DATABASE recovered CHARACTER SET utf8mb4", False)
         sp.run([self.cli, *self.client, self.db], input=self.dump, check=True)
         self.configure()
+        if baseline := os.getenv("APERTURE_BASELINE_ZIP"):
+            self.package = Path(baseline)
+            plugins = self.root / "wp-content/plugins"
+            (plugins / "aperture-core").rename(self.tmp / "candidate")
+            with ZipFile(self.package) as archive:
+                archive.extractall(plugins)
+            check(self.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_schema_version'") == "1" and
+                  not self.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_schema_upgrade'") and
+                  self.preserved() == self.original, "Matching schema 1 backup restored")
         self.sql("DELETE FROM wp_usermeta WHERE meta_key='session_tokens'")
         self.verify()
         check(self.sql("SELECT COUNT(*) FROM wp_aperture_project_members") == "421" and
@@ -392,8 +438,10 @@ def main():
     args = parser.parse_args()
     os.environ.pop("APERTURE_BASELINE_ZIP", None)
     if args.baseline:
-        if hashlib.sha256(args.baseline.read_bytes()).hexdigest() != "201443f817db9908b3c6b85f55cc3f9774b3462f999814a5aae5a53475a88335":
-            parser.error("Use the unmodified 0.2.3 installable ZIP")
+        if hashlib.sha256(args.baseline.read_bytes()).hexdigest() not in {
+                "201443f817db9908b3c6b85f55cc3f9774b3462f999814a5aae5a53475a88335",
+                "bed82655f3940beb4e472ff1e1fb66e839f8ced5e046ff110367f66eb7d3206c"}:
+            parser.error("Use the unmodified 0.2.3 or 0.2.6 installable ZIP")
         os.environ["APERTURE_BASELINE_ZIP"] = str(args.baseline.resolve(strict=True))
     if args.previous:
         if hashlib.sha256(args.previous.read_bytes()).hexdigest() != "3531ceeb4c82638bbdc7317b365b61f02732f3ae8ca1370725910563ac5aa1f2":
