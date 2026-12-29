@@ -42,13 +42,13 @@ These describe the eventual workflows. Follow the [version roadmap](../product/R
 - Use `aperture-core/aperture-core.php` as the installed entry point. Include `Requires PHP`, `Requires at least`, `Text Domain`, `License`, `License URI` and the stage-appropriate update header described below. Guard direct access. Make the entry and preflight check parse on older runtimes before loading the autoloader.
 - Map the PHP namespace `ApertureCore\` to `src/` with Composer PSR-4. Keep functions, capabilities, option names and hooks under `aperture_`. Use the `aperture-core` text domain.
 - Use WordPress hooks, settings, options, REST controllers and the HTTP API. Bundle Action Scheduler without prefixing it so its version selection works. Isolate the AWS SDK with PHP-Scoper. Use the WordPress HTTP API for payment requests. Review dependencies before adding them.
-- Keep Projects as the landing screen. Render admin controls with WordPress components and `@wordpress/element` where interaction warrants it. Use server-rendered portal templates, the Interactivity API and a TypeScript uploader. Load assets only on plugin screens.
+- Keep Projects as the landing screen. Render admin controls with WordPress components and `@wordpress/element` where interaction warrants it. Use server-rendered portal templates, the Interactivity API and a plain JavaScript uploader. Load assets only on plugin screens.
 - Use [WordPress capabilities](https://developer.wordpress.org/plugins/users/roles-and-capabilities/) and a project assignment check for staff. A client session is separate from WordPress login. The [access policy](../governance/SECURITY.md) defines both. Store no invitation or download secrets in IndexedDB.
-- Use Composer and npm lockfiles. Build assets with `@wordpress/scripts`. Keep PHP_CodeSniffer, WordPress Coding Standards, PHPCompatibilityWP, PHPStan with WordPress stubs, PHPUnit and browser tooling in development dependencies.
+- Use the Composer lockfile. The uploader ships directly without an npm build. Keep PHP_CodeSniffer, WordPress Coding Standards, PHPCompatibilityWP, PHPStan with WordPress stubs, PHPUnit and browser tooling in development dependencies.
 
 ## 4. Image and queue limits
 
-[ADR 0006](../adr/0006-private-uploads.md) sets the approved design limits for 0.3.0. See [ADR 0011](../adr/0011-upload-prerequisites.md) for current development scope. The design covers private local storage, resumable transfers, two persisted validation steps and daily WP-Cron cleanup. Use a host trigger on quiet sites. Verify the host decoder policy and the real resolved storage root before enabling uploads. Proof processing and Action Scheduler are planned for 0.4.0.
+[ADR 0006](../adr/0006-private-uploads.md) sets the approved design limits for 0.3.0. See [the roadmap](../product/ROADMAP.md) for status and [ADR 0015](../adr/0015-storage-upload-protocol.md) for development scope. The design covers private local storage, resumable transfers, two persisted validation steps and daily WP-Cron cleanup. Use a host trigger on quiet sites. Verify the host decoder policy and the real resolved storage root before enabling uploads. Proof processing and Action Scheduler are planned for 0.4.0.
 
 | Setting | Design limit or value |
 | --- | --- |

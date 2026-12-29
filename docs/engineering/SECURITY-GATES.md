@@ -57,11 +57,9 @@ Use this row per check. Keep the result when a replacement run is added.
 
 ## 5. Before and during 0.3.0
 
-The [owner decision](../adr/0006-private-uploads.md#owner-decision) covers design only. The following is a checklist for separately authorized work. Do not use real client images.
+Follow the [roadmap](../product/ROADMAP.md) for status, the [schema 2 decision](../adr/0006-schema-2-addendum.md) for migration and recovery, and [ADR 0015](../adr/0015-storage-upload-protocol.md) for authorized development. Use disposable sites and non-client samples only. Validate structured input and resolve the current membership on the server. Refuse unsafe storage at runtime.
 
-**Before feature implementation.** Resolve the structured input contract and its existing padding assertion. Identify which trusted service resolves the actual membership record. Record the authorized migration trigger, how to obtain a matching backup and how to stop safely. No new permission system is required by this review.
-
-**Before any table additions.** Once authorized, evaluate [safe file opening](../adr/0006-private-uploads.md#private-file-opening-prototype) and [representative TIFF exports](../adr/0006-private-uploads.md#decoder-and-tiff-compatibility) together. Record the filesystem guarantee for the actual service identity, parent and leaf, and effective host mappings. A successful sample open cannot establish that guarantee. Stop if the guarantee is unknown. Keep the single-image rule unless evidence supports a separate decision. Repeat the schema 1 blank-collation activation check before migration.
+**Before closing 0.3.0.** Verify the actual service identity, trusted writers, file identity, private mappings and [TIFF exports](../adr/0014-reference-evidence-addendum.md). A successful sample open cannot establish containment. Keep the single-image rule.
 
 **Before upload release.** Apply the [full acceptance plan](../adr/0006-private-uploads.md#7-acceptance-plan). The following cross-checks supplement it.
 
