@@ -462,6 +462,63 @@ final class Local implements Provider {
 	}
 
 	/**
+	 * Hold a read lock from attempt recording through the final database decision.
+	 *
+	 * @param File_Identity $sealed Expected sealed file.
+	 * @param bool          $decode Require a full raster read.
+	 * @param callable      $check Verify the bounded input.
+	 * @param callable      $finish Persist the result under lock.
+	 * @phpstan-param callable(iterable<string>):(array{sha256:string,width:int,height:int}|null) $check
+	 * @phpstan-param callable(?array{sha256:string,width:int,height:int}):void $finish
+	 * @throws Storage_Error Uncertain identity.
+	 */
+	public function check_sealed( File_Identity $sealed, bool $decode, callable $check, callable $finish ): void {
+		$this->locked(
+			$sealed->key,
+			$sealed,
+			'rb',
+			function ( $handle, File_Identity $file ) use ( $sealed, $decode, $check, $finish ): void {
+				$verify = function () use ( $handle, $sealed ): void {
+					$this->verify_root( $this->approval );
+					$current = self::native( fn() => $this->snapshot( $handle, $sealed->key, $sealed ) );
+					if ( $current->size !== $sealed->size || $current->mtime !== $sealed->mtime ) {
+						throw new Storage_Error( 'identity_mismatch' );
+					}
+				};
+				$verify();
+				$blocks = static function () use ( $handle, $file ): \Generator {
+					$left = $file->size;
+					while ( $left > 0 ) {
+						$block = self::block( $handle, $left );
+						$left -= strlen( $block );
+						yield $block;
+					}
+				};
+				$result = $check( $blocks() );
+				if ( $decode && $result ) {
+					$verify();
+					$image = new \Imagick();
+					try {
+						// ADR 0014 permits read-only decoding of this verified private path.
+						$path = 'JPEG:' . $this->path( $file->key );
+						if ( ! $image->readImage( $path ) || 1 !== $image->getNumberImages()
+							|| 'JPEG' !== $image->getImageFormat() || $result['width'] !== $image->getImageWidth()
+							|| $result['height'] !== $image->getImageHeight() || ! $image->getImageSignature() ) {
+							$result = null;
+						}
+					} catch ( \ImagickException ) {
+						$result = null;
+					} finally {
+						$image->clear();
+					}
+				}
+				$verify();
+				$finish( $result );
+			}
+		);
+	}
+
+	/**
 	 * Verify confirmed chunks before removing an unconfirmed tail.
 	 *
 	 * @param string        $key             Server key in lowercase hexadecimal.
