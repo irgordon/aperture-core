@@ -1,7 +1,7 @@
-# Studio candidate
+# Aperture Studio
 
-Isolated import of the supplied Aperture Core 1.0.0 package. The root v0.3.0 implementation remains unchanged. This is a validation baseline, not a release or production upgrade.
+The Studio development track implements the [production roadmap](../docs/product/ROADMAP.md) for private client galleries, authorized delivery and theme-independent public portfolio management.
 
-Original ZIP SHA-256: `02c04481d687ba9462e6e51f33a557b235ca1671863305e72f9182d2af99665b`.
+Production platform requirements are PHP 8.4+ and WordPress 7.2+. Install development candidates only in disposable or authorized staging environments; verify their actual requirements and supported upgrade paths before use. Production distribution requires all mandatory gates and owner authorization.
 
-Install only in a disposable WordPress site using a fresh database. The two implementations have incompatible table definitions. Migration, PHP compatibility, security and full verification remain release gates.
+See the [governance policy](../docs/governance/GOVERNANCE.md), [security policy](../docs/governance/SECURITY.md) and [product requirements](../docs/product/PRD.md).
