@@ -44,6 +44,8 @@ In **Projects**, open **Edit draft** to update the title or client. Use the numb
 
 Create a separate user with the **Studio Staff** role in WordPress **Users**. Select the helper by name on the draft and choose **Assign staff**. The helper sees only assigned draft titles and project numbers. **Remove assignment** takes effect on their next request. The client directory, activity and Health remain private to the owner.
 
+Starting with 0.2.6, deleting the WordPress account also removes its project assignments and records each removal in Activity. If a missing account still appears by number, choose **Remove assignment** on that project. Ask the administrator to review the server log if cleanup did not finish.
+
 Studio Staff requires `read` and `aperture_manage_projects`. Health lists extra enabled permissions such as `upload_files`. Review those grants with the administrator. The plugin preserves them. Restore any missing required permission before reactivation.
 
 ## Recover owner access

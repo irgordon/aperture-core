@@ -27,6 +27,7 @@ The filename exemptions apply to PSR-4 paths only. Preserve WordPress identifier
 | `aperture_requirement()` | Pass the PHP version, WordPress global `$wp_version` and multisite flag to the compatibility check. |
 | `aperture_environment_error()` | Translate the `$problem` code into a user-facing message. An empty result allows startup. |
 | `aperture_activate()` | On activation, stop on a nonempty `$message` or run `Schema::ensure()`. Translate a setup `$error` into a safe notice. |
+| `aperture_user_deleted( $user_id )` | Listen for WordPress account deletion on supported requests and report failed cleanup in a redacted server log. |
 | `aperture_start()` | On `init`, call `Admin::start()` on a supported admin request. The anonymous `admin_notices` callback captures `$message` for an eligible administrator. |
 
 ## Runtime classes
@@ -137,6 +138,7 @@ The table names combine the site prefix and `aperture_` with `clients`, `project
 | `Change::__construct()`, `parse()` | Match the submitted `$action` and `$request` in `$input`. Validate each `$field` from `FIELDS` and store only `$valid` values in `$data`. |
 | `allowed()`, `digest()`, `check_version()` | Check `$access`, fingerprint the normalized fields and compare the expected version to `$current`. |
 | `Records::__construct()`, `save()`, `apply()` | Bind `$db`. Authorize `$actor` for `$change`. Use `$audit` to return a stored `$receipt` or save a new `$result`. Roll back on `$failure`. |
+| `Records::remove_deleted_user()`, `user_exists()`, `remove_member()` | Verify the persisted account is absent, process bounded `$rows` under the writer lock, derive the deletion request from the assignment ID, and commit each removed assignment, project version and receipt together. Normal removal uses the same checked operation. |
 | `parent_version()`, `write()` | Lock `$id` in its `$table` and read the version from `$rows`. Update `$clients`, `$projects` or `$members` using `$client`, `$project`, `$user` and the next `$version`. |
 | `Audit::denied()` | Bind `studio.denied` or `workspace.denied` to the authenticated actor and UTC minute. Use `access.denied` for the reason. No event before ownership is established. |
 | `Audit::__construct()`, `receipt()`, `append()` | Match the request by actor, action and `$digest`. Choose a fixed reason for the action and reject unknown actions. Record the affected `$subject` and require one event `$written`. |
