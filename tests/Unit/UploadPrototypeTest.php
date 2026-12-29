@@ -133,6 +133,8 @@ final class UploadPrototypeTest extends TestCase {
 	/** Creation metadata must be present; format rules are not selected here. */
 	public function test_creation_metadata(): void {
 		Request_Fields::creation_metadata( 'request', 'example.tif' );
+		self::assertTrue( Request_Fields::allowed_extension( '.tif' ) );
+		self::assertFalse( Request_Fields::allowed_extension( '.raw' ) );
 		$this->expectException( RuntimeException::class );
 		Request_Fields::creation_metadata( '', 'example.tif' );
 	}
@@ -166,7 +168,15 @@ final class UploadPrototypeTest extends TestCase {
 		$receipt   = str_repeat( 'a', 32 );
 		$committed = $started->after_success( 'decode', 13, $receipt );
 		self::assertSame( 'committed', $committed->state );
-		self::assertSame( array( 'action' => 'receipt', 'status' => 200, 'record_attempts' => null, 'public_ref' => $receipt ), $committed->completion( $seal, 99999, false, false ) );
+		self::assertSame(
+			array(
+				'action'          => 'receipt',
+				'status'          => 200,
+				'record_attempts' => null,
+				'public_ref'      => $receipt,
+			),
+			$committed->completion( $seal, 99999, false, false )
+		);
 		self::assertSame( 'closed', $committed->cancellation( 13 ) );
 	}
 
