@@ -7,6 +7,8 @@
 
 namespace ApertureCore\WordPress;
 
+use ApertureCore\Upload\Uploads;
+
 use ApertureCore\Projects\Access;
 use ApertureCore\Projects\Audit;
 use ApertureCore\Projects\Change;
@@ -44,6 +46,7 @@ final class Workspace {
 			$message = match ( $code ) {
 				'input' => __( 'Check the required fields, email address and field lengths.', 'aperture-core' ),
 				'denied' => __( 'This account cannot perform that action.', 'aperture-core' ),
+				'upload_active' => __( 'Cancel active transfers before changing this project’s client.', 'aperture-core' ),
 				'member' => __( 'Choose a different account with project access.', 'aperture-core' ),
 				'missing', 'stale', 'reused' => __( 'This form is out of date. Reload the page before saving.', 'aperture-core' ),
 				'busy' => Admin::failure( $code ),
@@ -178,6 +181,7 @@ final class Workspace {
 				self::PAGE_SIZE + 1,
 				$offset
 			);
+		$uploads    = Uploads::screen( $db, $projects );
 		$visible    = array_slice( $projects, 0, self::PAGE_SIZE );
 		$staff      = $visible && $owner && $access->can_manage_settings() ? self::staff() : null;
 		$pages      = array();
@@ -216,6 +220,7 @@ final class Workspace {
 					<?php if ( $owner ) : ?>
 						<?php self::edit( $project, $staff, $groups[ (int) $project['id'] ] ?? null, $navigation ); ?>
 					<?php endif; ?>
+					<?php Uploads::panel( (int) $project['id'], $uploads ); ?>
 				</div>
 			<?php endforeach; ?>
 			<?php self::pages( '', $page, count( $projects ) ); ?>
