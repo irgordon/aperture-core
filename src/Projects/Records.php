@@ -49,6 +49,7 @@ final readonly class Records {
 	 * Remove assignments for a deleted WordPress account.
 	 *
 	 * @param int $user Deleted account ID.
+	 * @throws RuntimeException Invalid account or assignment.
 	 * @throws Throwable Cleanup failed.
 	 */
 	public function remove_deleted_user( int $user ): void {
@@ -68,6 +69,7 @@ final readonly class Records {
 						$members,
 						$user
 					);
+					$more = 100 === count( $rows );
 					foreach ( $rows as $row ) {
 						$project = (int) $row['project_id'];
 						$current = $this->parent_version( 'projects', $row['project_id'] );
@@ -81,7 +83,7 @@ final readonly class Records {
 						$audit   = new Audit( $this->db, $actor, 'member.removed', $request, $digest );
 						$this->remove_member( $project, $user, $version + 1, $audit );
 					}
-				} while ( 100 === count( $rows ) );
+				} while ( $more );
 				$this->db->run( 'COMMIT' );
 			} catch ( Throwable $failure ) {
 				$this->db->run( 'ROLLBACK' );
