@@ -135,8 +135,13 @@ if ( '' === aperture_requirement() ) {
 	require_once __DIR__ . '/src/Upload/Host.php';
 	require_once __DIR__ . '/src/Upload/Sessions.php';
 	require_once __DIR__ . '/src/Upload/Uploads.php';
+	require_once __DIR__ . '/src/Upload/Jpeg.php';
+	require_once __DIR__ . '/src/Upload/Cron.php';
+
+	register_deactivation_hook( __FILE__, array( Upload\Cron::class, 'clear' ) );
 
 	if ( Uploads::enabled() ) {
+		Upload\Cron::register();
 		add_action( 'rest_api_init', array( Uploads::class, 'routes' ) );
 	}
 	add_action( 'deleted_user', __NAMESPACE__ . '\\aperture_user_deleted' );

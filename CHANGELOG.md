@@ -4,7 +4,7 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## 0.3.0 · December 29, 2026
 
-- Add private local storage and resumable JPEG transfers on configured test sites. Images await validation.
+- Add private local storage and resumable JPEG transfers on configured test sites. Projects shows whether each JPEG passed validation. Expired transfers are cleaned up daily.
 
 ## 0.2.7 · December 28, 2026
 
