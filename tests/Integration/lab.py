@@ -115,6 +115,7 @@ class Site:
             with socket.create_connection(address, timeout=.3):
                 return True
         args = ["php", "-d", "sendmail_path=/bin/true", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
+                "-d", "memory_limit=512M", "-d", "opcache.enable_cli=0",
                 "-d", "display_errors=0", "-S", address[0] + ":" + str(address[1]), "-t", str(self.root)]
         with background(args, self.tmp / "php.log") as server:
             wait_ready(server, ready)
@@ -339,8 +340,10 @@ define('APERTURE_UPLOAD_LAB', [
 """
             config.write_text(original.replace("require_once", fixture + "require_once"))
             try:
-                owner.goto(PROJECTS)
+                page = owner.goto(PROJECTS)
                 panel = owner.locator(".aperture-upload").first
+                paused = "Uploads paused." in owner.locator("body").inner_text()
+                check(page.ok and panel.count() == 1, f"Disposable uploader rendered (HTTP {page.status}, paused={paused})")
                 data = {"name": "sample.jpeg", "mimeType": "image/jpeg", "buffer": sample}
                 panel.locator("input").set_input_files(data)
                 owner.route("**/chunks/1", lambda route: route.abort())
