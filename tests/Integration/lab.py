@@ -105,6 +105,7 @@ class Site:
         for key in ("WP_HTTP_BLOCK_EXTERNAL", "DISABLE_WP_CRON", "AUTOMATIC_UPDATER_DISABLED",
                     "APERTURE_TEST_GRANT", "APERTURE_TEST_ROLE", "APERTURE_TEST_LAB"):
             cfg += f"define('{key}', true);\n"
+        cfg += "if (is_file(dirname(__DIR__) . '/transfer.php')) { require dirname(__DIR__) . '/transfer.php'; }\n"
         cfg += "require_once __DIR__ . '/wp-settings.php';\n"
         (self.root / "wp-config.php").write_text(cfg)
 
@@ -115,7 +116,7 @@ class Site:
             with socket.create_connection(address, timeout=.3):
                 return True
         args = ["php", "-d", "sendmail_path=/bin/true", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
-                "-d", "memory_limit=512M", "-d", "opcache.enable_cli=0",
+                "-d", "memory_limit=512M", "-d", "opcache.enable=0",
                 "-d", "display_errors=0", "-S", address[0] + ":" + str(address[1]), "-t", str(self.root)]
         with background(args, self.tmp / "php.log") as server:
             wait_ready(server, ready)
@@ -321,27 +322,28 @@ class Site:
 
     def transfer(self, owner):
         """Interrupt after the first sync and recover only unconfirmed bytes."""
-        config = self.root / "wp-config.php"
-        original = config.read_text()
+        profile = self.tmp / "transfer.php"
         sample = (self.root / "wp-content/themes/ipsum/screenshot.jpg").read_bytes()
         chunk = len(sample) // 3
         with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
             root = Path(directory)
             pin = root.stat()
-            fixture = f"""
+            fixture = f"""<?php
+header('X-Aperture-Transfer: configured');
 define('APERTURE_PRIVATE_ROOT','{root}');
 define('APERTURE_UPLOAD_LAB', [
-    'trusted'=>true, 'served'=>[__DIR__], 'revision'=>'test', 'quota'=>100000000, 'scratch'=>10000000,
+    'trusted'=>true, 'served'=>['{self.root}'], 'revision'=>'test', 'quota'=>100000000, 'scratch'=>10000000,
     'chunk'=>{chunk}, 'file'=>10000000, 'approval'=>[
         'site'=>WP_SITEURL, 'revision'=>'test', 'uid'=>{os.getuid()}, 'group'=>null,
         'dev'=>{pin.st_dev}, 'ino'=>{pin.st_ino}, 'root_id'=>'{hashlib.sha256(directory.encode()).hexdigest()}'
     ]
 ]);
 """
-            config.write_text(original.replace("require_once", fixture + "require_once"))
+            profile.write_text(fixture)
             try:
                 page = owner.goto(PROJECTS)
                 panel = owner.locator(".aperture-upload").first
+                check(page.headers.get("x-aperture-transfer") == "configured", "Fresh disposable profile loaded")
                 paused = "Uploads paused." in owner.locator("body").inner_text()
                 check(page.ok and panel.count() == 1, f"Disposable uploader rendered (HTTP {page.status}, paused={paused})")
                 data = {"name": "sample.jpeg", "mimeType": "image/jpeg", "buffer": sample}
@@ -389,7 +391,7 @@ define('APERTURE_UPLOAD_LAB', [
                 check(owner.request.delete(url, headers=headers).ok and not obj.exists() and
                       self.sql("SELECT reserved_bytes FROM wp_aperture_upload_sessions") == "0", "Cancellation reclaims the reservation")
             finally:
-                config.write_text(original)
+                profile.unlink()
                 owner.goto(PROJECTS)
 
     def deleted_helper(self):
