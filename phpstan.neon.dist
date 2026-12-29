@@ -3,6 +3,7 @@ parameters:
     paths:
         - aperture-core.php
         - src
+        - prototype/Upload
         - tests/Unit
         - tests/Integration
     scanFiles:

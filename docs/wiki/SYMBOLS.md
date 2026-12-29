@@ -155,4 +155,14 @@ The table names combine the site prefix and `aperture_` with `clients`, `project
 | `history()`, `recovery()` | Render each `$event` from `$events` or confirm the original owner's recovery. |
 | `page()`, `pages()` | Calculate the page `$offset` using `PAGE_SIZE`. Use `$count`, the `HOME` path and a menu `$suffix` for the next or previous `$url`. |
 
+### Isolated upload prototype
+
+The following classes are outside `src/` and the package. They are not WordPress runtime symbols.
+
+| File and methods | Values |
+| --- | --- |
+| [Chunk_Plan](../../prototype/Upload/Chunk_Plan.php) · `parse()`, `offset()`, `length()`, `accepted_bytes()`, `same_as()`, `chunk()` | Check the fixed plan against passed-in limits and decode lowercase hexadecimal digests; derive progress and classify measured chunks as append, replay, gap or mismatch. |
+| [Request_Fields](../../prototype/Upload/Request_Fields.php) · `completion()`, `chunk_index()`, `allowed_extension()`, `creation_metadata()`, `same_creation()`, `error_status()` | Check typed step/count and zero-based index, normalize the display basename, compare canonical creation fields and plan, and map approved refusal statuses. No transport or authorization. |
+| [Session_Rules](../../prototype/Upload/Session_Rules.php) · `deadline()`, `chunk()`, `after_chunk()`, `terminal_action()`, `completion()`, `after_success()`, `cancellation()` | Classify a supplied snapshot and project a confirmed chunk, seal or successful step advancement. A work decision never performs work or records an attempt; the future caller must establish authority, locks and durable state. |
+
 [Back to the wiki](readme.md)
