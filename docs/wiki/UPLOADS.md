@@ -56,6 +56,6 @@ These identifiers describe the approved design. No PHP classes, methods or store
 | `aperture_cleanup_uploads` | Daily WP-Cron hook for expired transfers and pending file removal. |
 | `image.committed` | Planned owner-visible audit action after a successful save. |
 
-At implementation, document the actual WPCS names and responsibilities in the PHP reference. Record measured test results separately in the [unit test summary](UNIT-TESTS.md) and ADR.
+The [isolated upload prototype](SYMBOLS.md#isolated-upload-prototype) checks the defined plan and completion rules only, outside the package. See the [owner-approved exception and open protocol decisions](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic). At runtime implementation, document the actual WPCS names and responsibilities in the PHP reference. Record measured test results separately in the [unit test summary](UNIT-TESTS.md) and ADR.
 
 [Back to the wiki](readme.md)

@@ -93,6 +93,10 @@ Keep fresh installation and in-place replacement counts separate from the PHP un
 
 The [browser walkthrough](../../tests/Integration/studio.py) exercises the actual WordPress form. It checks the blank first setup, contact link, persisted edits, invalid name and email, nonce rejection, owner-only access and recovery after reactivation. On replacement it starts with an owner who already has projects access and follows the setup link. These checks use WordPress permissions and site options directly and add no mock unit tests. See [ADR 0008](../adr/0008-studio-onboarding.md) for the contact contract. The hardened walkthrough captures the request identifier again after a reload, then checks an older open form separately from a retry of the committed request.
 
+### Isolated upload prototype
+
+[UploadPrototypeTest.php](../../tests/Unit/UploadPrototypeTest.php) reuses the existing PHPUnit suite, loading only the isolated classes. Cases cover the plan ceiling and exact final chunk, empty input, malformed types and manifest, measured chunk replay/conflict, completion field and index checks, one-step completion, stale counts, busy and blocked decisions, exhausted starts, deadlines and cancellation. The fixture uses supplied binary digests, state and time, not a network, database, clock or filesystem. These checks do not establish live replay safety, containment or decoder admission. See the [scope exception](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic).
+
 ## Reporting the next run
 
 After approval, add a dated entry for the exact source revision, PHP and PHPUnit versions, suite counts, assertions, skipped cases, failures and evidence location. Explain each new case here. Record cross-system behavior, limitations and decisions in the relevant ADR. For migration changes, repeat the [preservation exercises](../adr/0004-schema.md#historical-evidence-required-for-010) on real databases.
