@@ -7,16 +7,16 @@
 
 namespace ApertureCore\Tests;
 
-use ApertureCore\Prototype\Upload\Chunk_Plan;
-use ApertureCore\Prototype\Upload\Request_Fields;
-use ApertureCore\Prototype\Upload\Session_Rules;
+use ApertureCore\Upload\Chunk_Plan;
+use ApertureCore\Upload\Request_Fields;
+use ApertureCore\Upload\Session_Rules;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
-require_once __DIR__ . '/../../prototype/Upload/Chunk_Plan.php';
-require_once __DIR__ . '/../../prototype/Upload/Request_Fields.php';
-require_once __DIR__ . '/../../prototype/Upload/Session_Rules.php';
+require_once __DIR__ . '/../../src/Upload/Chunk_Plan.php';
+require_once __DIR__ . '/../../src/Upload/Request_Fields.php';
+require_once __DIR__ . '/../../src/Upload/Session_Rules.php';
 
 /** Exercise only the deterministic ADR rules. */
 final class UploadPrototypeTest extends TestCase {
