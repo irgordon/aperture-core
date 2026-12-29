@@ -16,8 +16,8 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
-$confirm_purge = get_option( 'aperture_core_confirm_uninstall_purge', 'no' ) === 'yes';
-if ( ! $confirm_purge ) {
+$aperture_confirm_purge = get_option( 'aperture_core_confirm_uninstall_purge', 'no' ) === 'yes';
+if ( ! $aperture_confirm_purge ) {
 	return;
 }
 
@@ -28,6 +28,11 @@ if ( ! class_exists( \ApertureCore\Schema::class, false ) ) {
 }
 if ( ! class_exists( \ApertureCore\Security::class, false ) ) {
 	require_once __DIR__ . '/includes/class-security.php';
+}
+
+// Neither a legacy schema nor an interrupted or drifted Studio schema may be purged.
+if ( 'current' !== \ApertureCore\Schema::inspect_compatibility() ) {
+	return;
 }
 
 // Read purge inputs before any option is deleted.
