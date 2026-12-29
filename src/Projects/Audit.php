@@ -95,7 +95,7 @@ final readonly class Audit {
 		$reason = match ( $this->action ) {
 			'studio.denied', 'workspace.denied' => 'access.denied',
 			'owner.claimed', 'owner.recovered' => 'owner.confirmed',
-			'studio.updated', 'client.created', 'client.updated', 'project.created', 'project.updated' => 'change.committed',
+			'image.committed', 'studio.updated', 'client.created', 'client.updated', 'project.created', 'project.updated' => 'change.committed',
 			'member.assigned', 'member.removed' => 'assignment.changed',
 			default => throw new RuntimeException( 'audit' ),
 		};
