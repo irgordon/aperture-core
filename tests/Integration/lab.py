@@ -348,6 +348,26 @@ define('APERTURE_UPLOAD_LAB', [
                 check(page.ok and panel.count() == 1, f"Disposable uploader rendered (HTTP {page.status}, paused={paused})")
                 data = {"name": "sample.jpeg", "mimeType": "image/jpeg", "buffer": sample}
                 panel.locator("input").set_input_files(data)
+                # Make only the disposable root unwritable after admission, before create().
+                fault = self.root / "wp-content/mu-plugins/fail-create.php"
+                fault.write_text("""<?php
+add_filter('query', static function ($sql) {
+    if (str_starts_with($sql, 'INSERT INTO `wp_aperture_upload_sessions`')) {
+        chmod(APERTURE_PRIVATE_ROOT, 0500);
+    }
+    return $sql;
+});
+""")
+                try:
+                    with owner.expect_response("**/projects/*/uploads") as failed:
+                        panel.locator("[data-start]").click()
+                    panel.get_by_text("Transfer paused.", exact=False).wait_for()
+                    check(failed.value.status == 503 and root.stat().st_mode & 0o777 == 0o500
+                          and self.sql("SELECT COUNT(*) FROM wp_aperture_upload_sessions") == "0",
+                          "Failed creation releases the reservation before retry")
+                finally:
+                    root.chmod(0o700)
+                    fault.unlink()
                 owner.route("**/chunks/1", lambda route: route.abort())
                 with owner.expect_request("**/chunks/1"):
                     panel.locator("[data-start]").click()
@@ -388,8 +408,16 @@ define('APERTURE_UPLOAD_LAB', [
                       and self.sql("SELECT state FROM wp_aperture_upload_sessions") == "validating"
                       and self.sql("SELECT COUNT(*) FROM wp_aperture_images") == "0",
                       "Reload sends only missing chunks, recovers the interrupted tail and seals without publication")
-                check(owner.request.delete(url, headers=headers).ok and not obj.exists() and
-                      self.sql("SELECT reserved_bytes FROM wp_aperture_upload_sessions") == "0", "Cancellation reclaims the reservation")
+                self.sql("UPDATE wp_aperture_upload_sessions SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE")
+                owner.reload()
+                row = panel.locator(f'[data-ref="{ref}"]')
+                check("Expired" in row.inner_text() and not row.locator("[data-resume]").count(),
+                      "Expired reservation stays visible for cancellation only")
+                owner.once("dialog", lambda dialog: dialog.accept())
+                row.locator("[data-cancel]").click()
+                row.wait_for(state="detached")
+                check(not obj.exists() and self.sql("SELECT state,reserved_bytes FROM wp_aperture_upload_sessions").split()
+                      == ["expired", "0"], "Cancellation reclaims the expired reservation without changing its outcome")
             finally:
                 profile.unlink()
                 owner.goto(PROJECTS)
