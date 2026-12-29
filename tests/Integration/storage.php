@@ -25,6 +25,7 @@ require_once __DIR__ . '/../../src/Storage/Local.php';
  *
  * @param string   $reason    Expected reason.
  * @param callable $operation Checked operation.
+ * @throws RuntimeException Unexpected result.
  */
 function aperture_refusal( string $reason, callable $operation ): void {
 	try {
@@ -44,13 +45,13 @@ if ( '' === $aperture_root || 0 === posix_geteuid() ) {
 }
 define( 'APERTURE_PRIVATE_ROOT', $aperture_root );
 umask( 0022 );
-$aperture_stat = is_dir( $aperture_root ) ? lstat( $aperture_root ) : false;
-$aperture_host = array(
+$aperture_stat     = is_dir( $aperture_root ) ? lstat( $aperture_root ) : false;
+$aperture_host     = array(
 	'site'      => 'test',
 	'revision'  => 'one',
 	'uid'       => posix_geteuid(),
 	'group'     => null,
-	'wordpress' => __DIR__,
+	'core'      => __DIR__,
 	'content'   => __DIR__,
 	'uploads'   => __DIR__,
 	'served'    => array( __DIR__ ),
@@ -65,7 +66,7 @@ $aperture_approval = array(
 	'dev'      => $aperture_stat['dev'] ?? 0,
 	'ino'      => $aperture_stat['ino'] ?? 0,
 );
-$aperture_local = new Local( $aperture_approval, static fn() => $aperture_host );
+$aperture_local    = new Local( $aperture_approval, static fn() => $aperture_host );
 if ( isset( $argv[2] ) ) {
 	aperture_refusal( $argv[2], static fn() => $aperture_local->verify_root( $aperture_approval ) );
 	exit;
