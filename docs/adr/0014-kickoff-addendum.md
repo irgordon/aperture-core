@@ -34,19 +34,31 @@ December 28, 2026 · Baseline: [v0.2.5, schema 1](https://github.com/irgordon/ap
 
 > The owner authorizes isolated PHP logic for chunk planning, request field validation, and upload session state and replay rules, following ADR 0006. It lives outside `src/`, ships in no package, and has unit tests in the existing suite. It adds no routes, tables, filesystem access or plugin wiring. Both evidence gates remain UNKNOWN, and schema 2 and upload runtime remain BLOCKED.
 
-The exception is limited to [prototype/Upload](../wiki/SYMBOLS.md#isolated-upload-prototype) and its existing-suite tests. The plan uses an already decoded list of 32-byte SHA-256 values. Session decisions take a caller-established snapshot, time, and relevant lock/host conditions. They propose work, not durable changes. A successful-operation projection is conditional on the caller actually completing the required work. No PHP service access, host policy, receipt persistence, authorization, locking, recovery or image admission is demonstrated. The package allowlist and plugin version remain unchanged.
+The exception is limited to [prototype/Upload](../wiki/SYMBOLS.md#isolated-upload-prototype) and its existing-suite tests. The plan checks the ordered lowercase hexadecimal SHA-256 values and stores decoded 32-byte digests. Session decisions take a caller-established snapshot, time, and relevant lock/host conditions. They propose work, not durable changes. A successful-operation projection is conditional on the caller actually completing the required work. No PHP service access, host policy, receipt persistence, authorization, locking, recovery or image admission is demonstrated. The package allowlist and plugin version remain unchanged.
 
-### Open protocol decisions
+### Owner-approved protocol clarifications
 
-| Rule not fixed in ADR 0006 | Constraint on this increment |
+December 28, 2026 · PR #9 review. The owner approves the following rules and the isolated confirmation transition. This clarifies ADR 0006 within the existing exception; it does not grant upload runtime or schema 2 authority.
+
+| Decision | Approved rule |
 | --- | --- |
-| Creation request ID encoding, maximum length, display basename normalization (including character set, length and extension case), and identity comparison after normalization | Check nonempty string fields, the already-normalized extension against the listed types, and the entire immutable plan. Do not claim full creation-retry identity or file admission. |
-| Digest list wire field name and representation (hex, base64, case), unknown request fields, route reference encoding | Accept typed values and decoded 32-byte digests only. Do not define a JSON envelope or a reference parser. |
-| Exact persisted reason when expiry and two interrupted validation starts coincide; cancellation versus terminal resolution; replay status for chunks after sealing | Report overlapping terminal conditions without choosing a failure reason; do not append outside receiving or specify a later-state chunk replay response. |
-| Error reason and HTTP mapping for plan conflicts, bad chunks, blocked host prerequisites and other unspecified refusals | Use internal decision labels; only the completion statuses specified by ADR 0006 are assigned. |
-| Host and site ceilings, bounded lock waits, per-account/project request limits, actual clock and duration checks across an in-flight operation | Take supplied effective limits and time. Do not select host defaults, rate limits, timeout constants or live policy. |
+| Creation request ID | Exactly 32 lowercase hexadecimal characters, consistent with schema 1. |
+| SHA-256 wire representation | Each ordered digest is exactly 64 lowercase hexadecimal characters, decoded to 32 bytes internally. |
+| Display filename | Normalize to a valid UTF-8 basename with no control characters, at most 191 Unicode characters, and a lowercase extension from ADR 0006. Compare the normalized request ID and display name with the saved values and compare the entire immutable plan on retry. The caller checks the saved uploader, project, client and membership binding before any lookup or response. |
+| Receiving confirmation | Following a successful matching append, project the next index and the receiving deadline of 24 hours from the confirmed event, without shortening the existing deadline. Persist the cursor and deadline together before acknowledging. A replay changes neither. Sealing at or after the existing deadline is refused. |
+| Terminal precedence | Expiry wins when expiry and exhausted validation starts coincide. Cancellation of an already expired or exhausted active session proposes that terminal state, not cancellation. |
+| Chunk replay after sealing | An exact replay in an unexpired, non-exhausted validating session or a committed session returns saved progress only. Altered bytes, gaps and closed sessions are refused; no append, deadline extension or attempt consumption occurs. A committed session does not expire. |
+| Refusal mapping | HTTP 400 for malformed input (including `empty_file`), 409 for state or plan conflicts, a single 404 response for absent or inaccessible resources, and 503 for a blocked host. Busy remains 409. Preserve the completion success and replay codes in ADR 0006. |
 
-The existing unit suite checks the written arithmetic, typed inputs, completion order, retries and deadline rules. Passing those tests would not close UP-1, UP-2 or OP-2. Full creation replay, request transport, authorization, nonces, locking, actual time/expiry enforcement, persistent cursor changes, file operations, and recovery remain future runtime work.
+The basename implementation recognizes both slash styles, discards directory components, preserves the UTF-8 stem without Unicode folding or truncation, rejects invalid UTF-8, control characters, overlong basenames or an absent stem/allowed extension, and lowercases only the ASCII extension. This is display metadata, never a filesystem path. The prototype supplies one `not_found` refusal mapping; a future authorized transport must use that same response for both absent and inaccessible resources. It cannot establish access control or emit an HTTP response.
+
+### Remaining open protocol and host decisions
+
+- Digest list wire field name, JSON envelope and unknown-field policy, and upload route reference encoding.
+- Exact external error bodies and reason strings beyond the approved status mapping.
+- Host and site ceilings, bounded lock waits, per-account/project request limits, and actual clock and duration checks across in-flight operations. Take supplied effective limits and time; do not select host defaults or live policy.
+
+The existing unit suite checks the written arithmetic, typed inputs, confirmation, completion order, retries and deadline rules. Passing those tests would not close UP-1, UP-2 or OP-2. Creation replay persistence, request transport, authorization, nonces, locking, actual time/expiry enforcement, persistent cursor changes, file operations, and recovery remain future runtime work. Both evidence gates remain UNKNOWN, and schema 2 and upload runtime remain BLOCKED.
 
 ## Changelog convention
 
