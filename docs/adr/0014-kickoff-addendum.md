@@ -15,11 +15,12 @@ This checkpoint organizes the next engineering work; it grants no new implementa
 | Reference host containment | UNKNOWN — blocked | Actual PHP service identity, filesystem, trusted writers, public mappings, private root and scratch, effective codec policy, limits and negative probes. Demonstrate exclusive creation, identity-checked reopen, safe deletion and denied anonymous access. |
 | Representative TIFF exports | UNKNOWN — blocked | Sanitized non-client Lightroom, Photoshop, camera and genuine multipage TIFF samples. Record exporter versions and settings, directory relationships, frames, resource use and admission or refusal. Retain strict single-image admission until reviewed. |
 | Storage decision | BLOCKED | Compare both evidence sets against ADR 0006 and ADR 0014. Resolve containment guarantees and obtain explicit owner implementation approval. No implicit adapter or dependency approval. |
-| Schema 2 and upload runtime | BLOCKED | Pass the preceding gates, settle bounded lock waits and membership resolution, rerun schema 1 blank-collation activation and demonstrate coordinated recovery. Register routes, tables and uploader assets only within subsequently approved scope. |
+| Schema 2 tables and migration | AUTHORIZED | [v0.2.7 exception, decisions and constraints](0006-schema-2-addendum.md). Only the database increment may precede host and TIFF evidence. |
+| Upload runtime | BLOCKED | Pass the preceding gates, settle bounded lock waits and membership resolution, rerun schema 1 blank-collation activation and demonstrate coordinated recovery. Register routes, tables and uploader assets only within subsequently approved scope. |
 
 Do not use real client data or images. Preserve the original source and sanitized evidence. No client paths, credentials, raw metadata or original sample images belong in GitHub.
 
-## Proposed implementation sequence after authorization
+## Original implementation sequence before the schema exception
 
 1. Private storage adapter and fail-closed Health checks. Verify parent and leaf identity under the actual PHP service; refuse unknown mappings and unsafe writers.
 2. Schema 2 with restartable, additive migrations and a matching restore exercise. Preserve owner, grants, receipts and existing records.
@@ -29,6 +30,8 @@ Do not use real client data or images. Preserve the original source and sanitize
 6. Apply the [stage checks](../engineering/SECURITY-GATES.md#5-before-and-during-030) and [acceptance plan](0006-private-uploads.md#7-acceptance-plan). UP-1, UP-2 and OP-2 remain open until observed results and owner review establish closure.
 
 ## Owner-approved isolated logic
+
+The following historical approval applies to the prototype. The [later schema exception](0006-schema-2-addendum.md) changes only the database scope.
 
 December 28, 2026 · Baseline: [v0.2.5, schema 1](https://github.com/irgordon/aperture-core/commit/afb4052f704607498c10f086a8bcb0380a2c9449).
 
