@@ -114,8 +114,11 @@ final class Local implements Provider {
 			$trees[] = WP_CONTENT_DIR;
 		}
 		foreach ( $trees as $tree ) {
+			if ( ! is_string( $tree ) || ! str_starts_with( $tree, '/' ) || str_contains( $tree, "\0" ) ) {
+				throw new Storage_Error( 'root_unsafe' );
+			}
 			$target = realpath( $tree );
-			if ( ! str_starts_with( $tree, '/' ) || false === $target ) {
+			if ( false === $target ) {
 				throw new Storage_Error( 'root_unsafe' );
 			}
 			foreach ( array( $tree, $target ) as $location ) {
@@ -237,10 +240,12 @@ final class Local implements Provider {
 	 * @param File_Identity|null                 $saved     Structural identity.
 	 * @param string                             $mode      Native open mode.
 	 * @param callable(resource,File_Identity):T $operation Locked work.
+	 * @param callable|null                      $missing   Confirmed absence.
+	 * @phpstan-param (callable():T)|null $missing
 	 * @return T
 	 * @throws Storage_Error Failed or contended operation.
 	 */
-	private function locked( string $key, ?File_Identity $saved, string $mode, callable $operation ) {
+	private function locked( string $key, ?File_Identity $saved, string $mode, callable $operation, ?callable $missing = null ) {
 		$path   = $this->path( $key );
 		$before = self::native( static fn() => lstat( $path ) );
 		if ( 'x+b' === $mode ) {
@@ -255,6 +260,9 @@ final class Local implements Provider {
 			$saved = $prior;
 		} else {
 			self::native( static fn() => self::absent( $key ) );
+			if ( null !== $missing ) {
+				return $missing();
+			}
 			throw new Storage_Error( 'not_found' );
 		}
 
@@ -305,7 +313,8 @@ final class Local implements Provider {
 	 *
 	 * @param resource $stream Input.
 	 * @param int      $length Remaining bytes.
-	 * @throws Storage_Error Short source.
+	 * @phpstan-param positive-int $length
+	 * @throws Storage_Error Invalid length or short source.
 	 */
 	private static function block( $stream, int $length ): string {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread -- ADR 0014 requires bounded reads through the original handle.
@@ -472,6 +481,7 @@ final class Local implements Provider {
 	 * @param string        $key               Server key in lowercase hexadecimal.
 	 * @param File_Identity $identity          Expected private object.
 	 * @param callable      $eligibility_check Check current session and variant references.
+	 * @phpstan-impure
 	 * @phpstan-param callable():bool $eligibility_check
 	 * @throws Storage_Error Unverified cleanup.
 	 */
@@ -479,31 +489,23 @@ final class Local implements Provider {
 		if ( $identity->key !== $key || $identity->root_id !== $this->approval['root_id'] ) {
 			throw new Storage_Error( 'identity_mismatch' );
 		}
-		$checked = false;
-		try {
-			return $this->locked(
-				$key,
-				$identity,
-				'r+b',
-				function ( $handle, File_Identity $file ) use ( $key, $eligibility_check, &$checked ): bool {
-					$checked = true;
-					if ( true !== $eligibility_check() ) {
-						throw new Storage_Error( 'delete_blocked' );
-					}
-					$path = $this->path( $key );
-					self::native( fn() => $this->snapshot( $handle, $key, $file ) );
-					// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- ADR 0014 requires deletion of exactly this verified entry under lock.
-					if ( ! self::native( static fn() => unlink( $path ) ) ) {
-						throw new Storage_Error( 'io_failure' );
-					}
-					return true;
+		return $this->locked(
+			$key,
+			$identity,
+			'r+b',
+			function ( $handle, File_Identity $file ) use ( $key, $eligibility_check ): bool {
+				if ( true !== $eligibility_check() ) {
+					throw new Storage_Error( 'delete_blocked' );
 				}
-			);
-		} catch ( Storage_Error $error ) {
-			if ( $checked || 'not_found' !== $error->getMessage() ) {
-				throw $error;
-			}
-			return false;
-		}
+				$path = $this->path( $key );
+				self::native( fn() => $this->snapshot( $handle, $key, $file ) );
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink -- ADR 0014 requires deletion of exactly this verified entry under lock.
+				if ( ! self::native( static fn() => unlink( $path ) ) ) {
+					throw new Storage_Error( 'io_failure' );
+				}
+				return true;
+			},
+			static fn(): bool => false
+		);
 	}
 }

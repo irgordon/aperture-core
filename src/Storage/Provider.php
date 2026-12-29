@@ -75,6 +75,7 @@ interface Provider {
 	 * @param string        $key               Server key in lowercase hexadecimal.
 	 * @param File_Identity $identity          Expected private object.
 	 * @param callable      $eligibility_check Check current session and variant references.
+	 * @phpstan-impure
 	 * @phpstan-param callable():bool $eligibility_check
 	 */
 	public function delete_uncommitted( string $key, File_Identity $identity, callable $eligibility_check ): bool;
