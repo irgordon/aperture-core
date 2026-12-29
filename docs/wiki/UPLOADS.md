@@ -21,7 +21,7 @@ Supply the reviewed `served` roots, `revision`, `trusted` assertion and byte val
 | Cancel | Cancel an unfinished transfer. | Saved originals remain intact. Temporary bytes count toward storage until removed. |
 | Access changes | Ask the photographer to review the assignment. | A new assignment requires a new transfer. A helper cannot continue another person's upload. |
 
-An upload expires after 24 hours without new confirmed bytes. Checking a completed upload has its own 24-hour deadline. The daily cleanup removes abandoned files only after checking they are safe to remove. Cleanup may mark a step as rejected after two interrupted starts. It never checks file contents or decodes an image to advance the upload. Health reports overdue cleanup. A quiet site needs the host scheduler to trigger WP-Cron.
+An upload expires after 24 hours without a newly confirmed chunk. Sealing starts a separate 24-hour validation deadline. Expiry stops the transfer but leaves its space reserved. In **Projects**, choose **Cancel upload** on an expired transfer to remove the private file and release its reservation. If removal fails, the reservation stays visible for another attempt. Daily WP-Cron cleanup is planned for Increment B.
 
 A TIFF with an embedded preview may need a flattened export. The [preview rule](../adr/0006-private-uploads.md#decoder-and-tiff-compatibility) remains provisional. For the first comparison, use non-client TIFFs from Lightroom, Photoshop and the studio’s cameras alongside a genuine multipage file. Record the export settings and how the decoder identifies the primary image and any previews before deciding which files to accept.
 
@@ -59,7 +59,7 @@ These identifiers describe the approved design. Some apply to later validation a
 | `expected_step`, `expected_attempts` | [Completion request](../adr/0006-private-uploads.md#completion-contract) naming the intended step and the last observed start count. The reply reports the saved state, step and count, plus `public_ref` only after commitment. |
 | `validation_step`, `validation_attempts` | Current step, either `integrity` or `decode`, and the number of starts recorded before doing that work. Two starts per step. |
 | `public_ref` | Unique random 16-byte image reference, independent of the private key and internal ID. Every lookup still requires authorization. |
-| `aperture_cleanup_uploads` | Daily WP-Cron hook for expired transfers and pending file removal. |
+| `aperture_cleanup_uploads` | Planned for Increment B. Daily WP-Cron cleanup of expired transfers and pending removals. |
 | `image.committed` | Planned owner-visible audit action after a successful save. |
 
 See the [transfer implementation](SYMBOLS.md#isolated-upload-prototype) and [checks](UNIT-TESTS.md).
