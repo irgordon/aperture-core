@@ -9,7 +9,7 @@ This page is the single source for current status. Decision records preserve the
 | Work | Current status |
 | --- | --- |
 | Studio and schema 2 | [0.2.7](../adr/0006-schema-2-addendum.md) is the migration baseline. |
-| 0.3.0 development | [Private storage](../adr/0015-implementation-addendum.md) merged in #13. JPEG transfer and resume come first, then validation. |
+| 0.3.0 development | [Private storage](../adr/0015-implementation-addendum.md) merged in #13. JPEG transfer and resume merged in #14. [JPEG validation and daily cleanup](../wiki/UPLOADS.md) run through WP-Cron on configured disposable sites. |
 | Release checks | UP-1, UP-2 and OP-2 remain open. PNG, TIFF, [reference host verification and representative TIFF evidence](../adr/0014-reference-evidence-addendum.md) are required before closing 0.3.0. |
 
 | Version | Scope | Acceptance checks | Decision record needed first |
