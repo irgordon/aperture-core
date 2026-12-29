@@ -20,12 +20,8 @@ final class Studio {
 		if ( ! Setup::access()->can_manage_settings() ) {
 			wp_die( esc_html__( 'Only the studio owner can view these settings.', 'aperture-core' ), '', 403 );
 		}
-		$stored  = get_option( self::OPTION, '' );
-		$details = self::details( $stored );
-		$raw     = maybe_serialize( $stored );
-		if ( ! is_string( $raw ) ) {
-			wp_die( esc_html__( 'Studio settings could not be verified. Check the saved contact before retrying.', 'aperture-core' ), '', 409 );
-		}
+		$raw      = ( new Database() )->option( self::OPTION ) ?? '';
+		$details  = self::details( maybe_unserialize( $raw ) );
 		$revision = wp_hash( $raw, 'auth', 'sha256' );
 		?>
 		<div class="wrap">

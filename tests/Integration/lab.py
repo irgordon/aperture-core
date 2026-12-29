@@ -191,6 +191,14 @@ class Site:
         check(self.sql("SELECT COUNT(*) FROM wp_aperture_audit_events WHERE action='project.updated'") == "1",
               "Failed edits produce no success receipts")
         self.measure(owner.request.get(PROJECTS), "single", 3, 2)
+        for screen in ("clients", "settings", "history"):
+            response = owner.request.get(f"{PROJECTS}-{screen}&aperture_lab_fail_read={screen}")
+            injected = response.headers.get("x-aperture-lab-read-failed") == "1"
+            paused = "Aperture Core paused access." in response.text()
+            redacted = "aperture_lab_missing_column" not in response.text()
+            check(injected and response.status == 503 and paused and redacted,
+                  f"Safe database read failure on {screen}: status={response.status}, "
+                  f"injected={injected}, paused={paused}, redacted={redacted}")
         owner.goto(SETTINGS)
         form = owner.locator('form:has(#aperture_studio_name)').evaluate("el => Object.fromEntries(new FormData(el))")
         contact = "SELECT option_value FROM wp_options WHERE option_name='aperture_studio'"

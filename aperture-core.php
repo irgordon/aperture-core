@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Aperture Core
  * Description: Manage studio clients, draft projects and staff assignments in WordPress.
- * Version: 0.2.4
+ * Version: 0.2.5
  * License: BSD-3-Clause
  * License URI: https://opensource.org/license/bsd-3-clause
  * Requires at least: 7.2

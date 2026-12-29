@@ -2,6 +2,10 @@
 
 Version history. See the [decision records](docs/wiki/readme.md#decision-records) for architectural decisions, engineering details and verification evidence.
 
+## 0.2.5 · December 28, 2026
+
+- Clients, Studio Settings and Activity now explain database read failures, as Projects does.
+
 ## 0.2.4 · December 28, 2026
 
 - Improved draft client ID feedback and independent project member paging.

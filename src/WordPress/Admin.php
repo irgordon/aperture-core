@@ -154,7 +154,7 @@ final class Admin {
 				__( 'Clients', 'aperture-core' ),
 				'aperture_manage_projects',
 				'aperture-core-clients',
-				array( Workspace::class, 'clients' )
+				array( self::class, 'clients' )
 			);
 		}
 		if ( $access->can_manage_settings() ) {
@@ -164,7 +164,7 @@ final class Admin {
 				__( 'Studio Settings', 'aperture-core' ),
 				'aperture_manage_settings',
 				'aperture-core-settings',
-				array( Studio::class, 'render' )
+				array( self::class, 'settings' )
 			);
 			add_submenu_page(
 				'aperture-core',
@@ -172,7 +172,7 @@ final class Admin {
 				__( 'Activity', 'aperture-core' ),
 				'aperture_manage_settings',
 				'aperture-core-history',
-				array( Workspace::class, 'history' )
+				array( self::class, 'history' )
 			);
 			add_submenu_page(
 				'aperture-core',
@@ -195,9 +195,34 @@ final class Admin {
 		if ( ! $access->can_open_projects() ) {
 			wp_die( esc_html__( 'You cannot view studio projects.', 'aperture-core' ), '', 403 );
 		}
+		self::screen( static fn() => Workspace::render( $access ) );
+	}
+
+	/** Render Clients. */
+	public static function clients(): void {
+		self::screen( array( Workspace::class, 'clients' ) );
+	}
+
+	/** Render Studio Settings. */
+	public static function settings(): void {
+		self::screen( array( Studio::class, 'render' ) );
+	}
+
+	/** Render Activity. */
+	public static function history(): void {
+		self::screen( array( Workspace::class, 'history' ) );
+	}
+
+	/**
+	 * Explain a failed studio read instead of ending in a fatal error.
+	 *
+	 * @param callable $render Screen renderer.
+	 */
+	private static function screen( callable $render ): void {
 		try {
-			Workspace::render( $access );
+			$render();
 		} catch ( RuntimeException $error ) {
+			status_header( 503 );
 			wp_die( esc_html( self::failure( $error->getMessage() ) ), '', 503 );
 		}
 	}

@@ -44,17 +44,27 @@ if ( 'local' === wp_get_environment_type() && defined( 'APERTURE_TEST_LAB' ) && 
 		3
 	);
 	ob_start();
-	$aperture_counts = array( 0, 0, 0 );
-	$aperture_start  = microtime( true );
+	$aperture_counts      = array( 0, 0, 0 );
+	$aperture_start       = microtime( true );
+	$aperture_failed_read = match ( filter_input( INPUT_GET, 'aperture_lab_fail_read', FILTER_UNSAFE_RAW ) ) {
+		'clients'  => 'SELECT id,name,email,version FROM ',
+		'history'  => 'SELECT id,created_at,actor_user_id,action,subject_id,project_id FROM ',
+		'settings' => "WHERE option_name = 'aperture_studio'",
+		default    => '',
+	};
 	add_filter(
 		'query',
-		static function ( string $sql ) use ( &$aperture_counts ): string {
+		static function ( string $sql ) use ( &$aperture_counts, $aperture_failed_read ): string {
 			++$aperture_counts[2];
 			if ( str_contains( $sql, 'information_schema.' ) && str_contains( $sql, 'aperture_clients' ) ) {
 				++$aperture_counts[0];
 			}
 			if ( str_contains( $sql, 'FROM `wp_aperture_project_members`' ) ) {
 				++$aperture_counts[1];
+			}
+			if ( '' !== $aperture_failed_read && str_contains( $sql, $aperture_failed_read ) ) {
+				header( 'X-Aperture-Lab-Read-Failed: 1' );
+				return 'SELECT aperture_lab_missing_column';
 			}
 			return $sql;
 		}
