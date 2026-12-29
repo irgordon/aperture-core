@@ -33,7 +33,28 @@ function gd_codecs_available(): bool {
 	if ( ! extension_loaded( 'gd' ) || ! function_exists( 'gd_info' ) ) {
 		return false;
 	}
-	foreach ( array( 'imagecreatefromjpeg', 'imagejpeg', 'imagecreatefrompng', 'imagepng', 'imagecreatetruecolor', 'imagecopyresampled' ) as $function ) {
+	// Media requires the full proof and watermark pipeline, including PNG transparency.
+	$required = array(
+		'getimagesize',
+		'imagecreatefromjpeg',
+		'imagejpeg',
+		'imagecreatefrompng',
+		'imagepng',
+		'imagesx',
+		'imagesy',
+		'imagecreatetruecolor',
+		'imagecopyresampled',
+		'imagealphablending',
+		'imagesavealpha',
+		'imagecolorallocate',
+		'imagecolorallocatealpha',
+		'imagefilledrectangle',
+		'imageline',
+		'imagefontwidth',
+		'imagefontheight',
+		'imagestring',
+	);
+	foreach ( $required as $function ) {
 		if ( ! function_exists( $function ) ) {
 			return false;
 		}
