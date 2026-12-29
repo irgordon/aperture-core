@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Aperture Core
  * Description: Manage studio clients, draft projects and staff assignments in WordPress.
- * Version: 0.2.5
+ * Version: 0.2.6
  * License: BSD-3-Clause
  * License URI: https://opensource.org/license/bsd-3-clause
  * Requires at least: 7.2
@@ -15,6 +15,7 @@
 
 namespace ApertureCore;
 
+use ApertureCore\Projects\Records;
 use ApertureCore\WordPress\Admin;
 use ApertureCore\WordPress\Database;
 use ApertureCore\WordPress\Schema;
@@ -70,6 +71,20 @@ function aperture_activate(): void {
 }
 
 /**
+ * Remove assignments after WordPress deletes an account.
+ *
+ * @param int $user_id Deleted account.
+ */
+function aperture_user_deleted( int $user_id ): void {
+	try {
+		( new Records( new Database() ) )->remove_deleted_user( $user_id );
+	} catch ( \Throwable ) {
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fixed redacted operational diagnostic for owner recovery.
+		error_log( 'Aperture Core: deleted-account assignment cleanup failed.' );
+	}
+}
+
+/**
  * Register admin hooks.
  */
 function aperture_start(): void {
@@ -108,6 +123,8 @@ if ( '' === aperture_requirement() ) {
 	require_once __DIR__ . '/src/WordPress/Setup.php';
 	require_once __DIR__ . '/src/WordPress/Studio.php';
 	require_once __DIR__ . '/src/WordPress/Admin.php';
+
+	add_action( 'deleted_user', __NAMESPACE__ . '\\aperture_user_deleted' );
 }
 
 add_action( 'init', __NAMESPACE__ . '\\aperture_start' );
