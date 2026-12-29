@@ -42,7 +42,7 @@ WordPress has decades of legacy patterns; prefer current, maintained approaches:
 - **Endpoints:** Use the **REST API** (`register_rest_route()`) instead of `admin-ajax.php` for new asynchronous requests.
 - **UI & Content:** Prefer **Block Editor** patterns (`block.json`, `theme.json`, Interactivity API) over legacy shortcodes, metaboxes, or classic widgets where appropriate.
 - **HTML Manipulation:** Use `WP_HTML_Tag_Processor` instead of regex for modifying HTML attributes and tags.
-- **Modern PHP:** The minimum PHP version is 8.3. Use clean, modern PHP (typed properties, match expressions, nullsafe operators, typed class constants) and nothing that requires a newer version.
+- **Modern PHP:** The minimum PHP version for Studio is 8.4. Use clean, modern PHP (typed properties, match expressions, nullsafe operators, typed class constants) and nothing that requires a newer version than the supported floor unless explicitly gated. Analyze new code at PHPStan maximum level; do not introduce new unresolved findings or weaken the ruleset.
 
 ## 5. Performance & Caching
 - **Bound Your Queries:** Never use `'posts_per_page' => -1` on unbounded datasets. Set reasonable limits, and use performance flags like `'no_found_rows' => true` and `'fields' => 'ids'` when pagination or full post objects aren't needed.
