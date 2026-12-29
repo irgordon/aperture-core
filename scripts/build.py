@@ -33,6 +33,8 @@ RUNTIME = (
     "src/Upload/Host.php",
     "src/Upload/Sessions.php",
     "src/Upload/Uploads.php",
+    "src/Upload/Jpeg.php",
+    "src/Upload/Cron.php",
     "src/Upload/upload.js",
 )
 
