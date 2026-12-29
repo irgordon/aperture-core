@@ -4,7 +4,7 @@
  * Description:       Private client proofing, revision-bound approvals, audited manual payments, and controlled ZIP delivery for a photography studio.
  * Version:           1.0.0
  * Requires at least: 7.2
- * Requires PHP:      8.6
+ * Requires PHP:      8.4
  * Author:            Ian R. Gordon
  * License:           BSD-3-Clause
  * Text Domain:       aperture-core
@@ -21,15 +21,62 @@ defined( 'ABSPATH' ) || exit;
 
 const VERSION      = '1.0.0';
 const MIN_WP       = '7.2';
-const MIN_PHP_ID   = 80600;
-const MIN_PHP_TEXT = '8.6.0';
+const MIN_PHP_ID   = 80400;
+const MIN_PHP_TEXT = '8.4.0';
 
 define( 'APERTURE_CORE_FILE', __FILE__ );
 define( 'APERTURE_CORE_DIR', plugin_dir_path( __FILE__ ) );
 define( 'APERTURE_CORE_URL', plugin_dir_url( __FILE__ ) );
 
+/** JPEG and PNG use GD in Media; Imagick is optional for TIFF only. */
+function gd_codecs_available(): bool {
+	if ( ! extension_loaded( 'gd' ) || ! function_exists( 'gd_info' ) ) {
+		return false;
+	}
+	// Media requires the full proof and watermark pipeline, including PNG transparency.
+	$required = array(
+		'getimagesize',
+		'imagecreatefromjpeg',
+		'imagejpeg',
+		'imagecreatefrompng',
+		'imagepng',
+		'imagesx',
+		'imagesy',
+		'imagecreatetruecolor',
+		'imagecopyresampled',
+		'imagealphablending',
+		'imagesavealpha',
+		'imagecolorallocate',
+		'imagecolorallocatealpha',
+		'imagefilledrectangle',
+		'imageline',
+		'imagefontwidth',
+		'imagefontheight',
+		'imagestring',
+	);
+	foreach ( $required as $function ) {
+		if ( ! function_exists( $function ) ) {
+			return false;
+		}
+	}
+	$info = gd_info();
+	return true === ( $info['JPEG Support'] ?? false ) && true === ( $info['PNG Support'] ?? false );
+}
+
+/** TIFF proofs also need the JPEG encoder in Imagick. */
+function imagick_tiff_available(): bool {
+	if ( ! class_exists( \Imagick::class ) ) {
+		return false;
+	}
+	try {
+		return in_array( 'TIFF', \Imagick::queryFormats( 'TIFF' ), true ) && in_array( 'JPEG', \Imagick::queryFormats( 'JPEG' ), true );
+	} catch ( \Throwable ) {
+		return false;
+	}
+}
+
 /**
- * Verify strict PHP 8.6+ and WordPress 7.2+ floor before loading code or touching schema (OP-2).
+ * Verify strict PHP 8.4+ and WordPress 7.2+ floor before loading code or touching schema (OP-2).
  */
 function environment_errors(): array {
 	global $wp_version;
@@ -54,8 +101,12 @@ function environment_errors(): array {
 		);
 	}
 
-	if ( ! extension_loaded( 'gd' ) && ! extension_loaded( 'imagick' ) ) {
-		$errors[] = __( 'Aperture Core requires either the GD or Imagick PHP extension to strip metadata and watermark proofs.', 'aperture-core' );
+	if ( ! gd_codecs_available() ) {
+		$errors[] = __( 'Aperture Core requires GD with JPEG and PNG decoding and encoding support.', 'aperture-core' );
+	}
+
+	if ( ! class_exists( \finfo::class ) ) {
+		$errors[] = __( 'Aperture Core requires PHP Fileinfo for image content verification.', 'aperture-core' );
 	}
 
 	if ( ! class_exists( \ZipArchive::class ) ) {
@@ -90,7 +141,11 @@ register_activation_hook(
 		require_once APERTURE_CORE_DIR . 'includes/class-schema.php';
 		require_once APERTURE_CORE_DIR . 'includes/class-security.php';
 
-		Schema::install();
+		$schema = Schema::install();
+		if ( is_wp_error( $schema ) ) {
+			deactivate_plugins( plugin_basename( __FILE__ ) );
+			wp_die( esc_html( $schema->get_error_message() ), esc_html__( 'Aperture Core — Schema unavailable', 'aperture-core' ), array( 'back_link' => true ) );
+		}
 
 		$existing_owner = (int) get_option( 'aperture_core_owner_id', 0 );
 		$activating_uid = get_current_user_id();
@@ -109,6 +164,10 @@ register_activation_hook(
 register_deactivation_hook(
 	__FILE__,
 	static function (): void {
+		require_once APERTURE_CORE_DIR . 'includes/class-schema.php';
+		if ( 'current' !== Schema::inspect_compatibility() ) {
+			return;
+		}
 		$timestamp = wp_next_scheduled( 'aperture_core_daily_maintenance' );
 		if ( false !== $timestamp ) {
 			wp_unschedule_event( $timestamp, 'aperture_core_daily_maintenance' );
@@ -116,16 +175,16 @@ register_deactivation_hook(
 	}
 );
 
-$boot_errors = environment_errors();
-if ( array() !== $boot_errors ) {
+$aperture_boot_errors = environment_errors();
+if ( array() !== $aperture_boot_errors ) {
 	add_action(
 		'admin_notices',
-		static function () use ( $boot_errors ): void {
+		static function () use ( $aperture_boot_errors ): void {
 			if ( ! current_user_can( 'activate_plugins' ) ) {
 				return;
 			}
 			echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'Aperture Core paused:', 'aperture-core' ) . '</strong> '
-			. esc_html( implode( ' ', $boot_errors ) )
+			. esc_html( implode( ' ', $aperture_boot_errors ) )
 			. '</p></div>';
 		}
 	);
@@ -142,7 +201,18 @@ require_once APERTURE_CORE_DIR . 'includes/class-privacy.php';
 add_action(
 	'plugins_loaded',
 	static function (): void {
-		Schema::maybe_upgrade();
+		$schema = Schema::maybe_upgrade();
+		if ( is_wp_error( $schema ) ) {
+			add_action(
+				'admin_notices',
+				static function (): void {
+					if ( current_user_can( 'activate_plugins' ) ) {
+						echo '<div class="notice notice-error"><p>' . esc_html__( 'Aperture Core schema is unavailable or incompatible. No automatic repair is attempted. Contact the site administrator.', 'aperture-core' ) . '</p></div>';
+					}
+				}
+			);
+			return;
+		}
 		Admin::register();
 		Portal::register();
 		Privacy::register();

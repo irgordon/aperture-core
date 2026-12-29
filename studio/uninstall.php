@@ -16,8 +16,8 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
-$confirm_purge = get_option( 'aperture_core_confirm_uninstall_purge', 'no' ) === 'yes';
-if ( ! $confirm_purge ) {
+$aperture_confirm_purge = get_option( 'aperture_core_confirm_uninstall_purge', 'no' ) === 'yes';
+if ( ! $aperture_confirm_purge ) {
 	return;
 }
 
@@ -28,6 +28,11 @@ if ( ! class_exists( \ApertureCore\Schema::class, false ) ) {
 }
 if ( ! class_exists( \ApertureCore\Security::class, false ) ) {
 	require_once __DIR__ . '/includes/class-security.php';
+}
+
+// Neither a legacy schema nor an interrupted or drifted Studio schema may be purged.
+if ( 'current' !== \ApertureCore\Schema::inspect_compatibility() ) {
+	return;
 }
 
 // Read purge inputs before any option is deleted.
@@ -50,7 +55,10 @@ $aperture_tables = array(
 );
 
 foreach ( $aperture_tables as $aperture_short ) {
-	$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', \ApertureCore\Schema::table( $aperture_short ) ) );
+	if ( false === $wpdb->query( $wpdb->prepare( 'DROP TABLE %i', \ApertureCore\Schema::table( $aperture_short ) ) ) ) {
+		// Preserve settings, capabilities and private files if table removal is incomplete.
+		return;
+	}
 }
 
 // Strip the four studio capabilities from the designated owner account.
@@ -96,7 +104,7 @@ if ( '' !== $aperture_storage_root ) {
 
 		foreach ( array( 'originals', 'proofs', 'finals', 'archives' ) as $aperture_subdir ) {
 			$aperture_target = $aperture_valid_root . DIRECTORY_SEPARATOR . $aperture_subdir;
-			if ( is_dir( $aperture_target ) ) {
+			if ( ! is_link( $aperture_target ) && is_dir( $aperture_target ) ) {
 				$aperture_delete_tree( $aperture_target );
 				rmdir( $aperture_target );
 			}

@@ -1576,12 +1576,12 @@ final class Admin {
 	 * @return array<int, array{0: string, 1: bool, 2: string}> Rows of [label, ok, detail].
 	 */
 	private static function health_checks(): array {
-		global $wp_version, $wpdb;
+		global $wp_version;
 
 		$php_ok     = PHP_VERSION_ID >= MIN_PHP_ID;
 		$wp_ok      = version_compare( (string) $wp_version, MIN_WP, '>=' );
-		$gd_ok      = extension_loaded( 'gd' );
-		$imagick_ok = extension_loaded( 'imagick' );
+		$gd_ok      = gd_codecs_available();
+		$imagick_ok = imagick_tiff_available();
 		$zip_ok     = class_exists( \ZipArchive::class );
 
 		$storage    = Security::get_storage_root();
@@ -1590,14 +1590,7 @@ final class Admin {
 		$schema_installed = (string) get_option( 'aperture_core_schema_version', '' );
 		$schema_ok        = Schema::SCHEMA_VERSION === $schema_installed;
 
-		$tables_ok = true;
-		foreach ( array( 'clients', 'projects', 'assets', 'approvals', 'payments', 'tokens', 'releases' ) as $short ) {
-			$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', Schema::table( $short ) ) );
-			if ( Schema::table( $short ) !== $found ) {
-				$tables_ok = false;
-				break;
-			}
-		}
+		$tables_ok = 'current' === Schema::inspect_compatibility();
 
 		$staff_role = get_role( 'aperture_staff' );
 		$extra_caps = array();
@@ -1616,12 +1609,13 @@ final class Admin {
 		return array(
 			array( __( 'PHP version', 'aperture-core' ), $php_ok, sprintf( /* translators: 1: current version, 2: required version. */ __( 'Current %1$s · requires %2$s or newer', 'aperture-core' ), PHP_VERSION, MIN_PHP_TEXT ) ),
 			array( __( 'WordPress version', 'aperture-core' ), $wp_ok, sprintf( /* translators: 1: current version, 2: required version. */ __( 'Current %1$s · requires %2$s or newer', 'aperture-core' ), (string) $wp_version, MIN_WP ) ),
-			array( __( 'Image library (GD)', 'aperture-core' ), $gd_ok, $gd_ok ? __( 'Loaded', 'aperture-core' ) : __( 'Not loaded — Imagick can substitute; one of the two is required', 'aperture-core' ) ),
-			array( __( 'Image library (Imagick)', 'aperture-core' ), $imagick_ok, $imagick_ok ? __( 'Loaded', 'aperture-core' ) : __( 'Not loaded — GD can substitute; one of the two is required', 'aperture-core' ) ),
+			array( __( 'Image library (GD)', 'aperture-core' ), $gd_ok, $gd_ok ? __( 'JPEG and PNG decoding and encoding available', 'aperture-core' ) : __( 'Required JPEG/PNG support unavailable', 'aperture-core' ) ),
+			array( __( 'Image library (Imagick, optional)', 'aperture-core' ), true, $imagick_ok ? __( 'Optional TIFF processing available', 'aperture-core' ) : __( 'Optional TIFF processing unavailable; JPEG and PNG remain supported', 'aperture-core' ) ),
+			array( 'Fileinfo', class_exists( \finfo::class ), __( 'Required for image content verification', 'aperture-core' ) ),
 			array( 'ZipArchive', $zip_ok, $zip_ok ? __( 'Available for release ZIPs', 'aperture-core' ) : __( 'Missing — release ZIPs cannot be built', 'aperture-core' ) ),
 			array( __( 'Private storage root', 'aperture-core' ), $storage_ok, $storage_ok ? __( 'Resolves outside the web root and is writable', 'aperture-core' ) : $storage->get_error_message() ),
 			array( __( 'Studio owner designated', 'aperture-core' ), Security::owner_id() > 0, Security::owner_id() > 0 ? __( 'Owner account is recorded', 'aperture-core' ) : __( 'No owner recorded', 'aperture-core' ) ),
-			array( __( 'Studio tables present', 'aperture-core' ), $tables_ok && $schema_ok, $tables_ok ? sprintf( /* translators: 1: installed schema version, 2: expected schema version. */ __( 'All Aperture tables found · schema %1$s of %2$s', 'aperture-core' ), '' !== $schema_installed ? $schema_installed : __( '(none)', 'aperture-core' ), Schema::SCHEMA_VERSION ) : __( 'One or more Aperture tables are missing', 'aperture-core' ) ),
+			array( __( 'Studio tables present', 'aperture-core' ), $tables_ok && $schema_ok, $tables_ok ? sprintf( /* translators: 1: installed schema version, 2: expected schema version. */ __( 'All nine Aperture tables verified · schema %1$s of %2$s', 'aperture-core' ), '' !== $schema_installed ? $schema_installed : __( '(none)', 'aperture-core' ), Schema::SCHEMA_VERSION ) : __( 'Studio schema is incomplete or incompatible', 'aperture-core' ) ),
 			array( __( 'Staff role has no extra capabilities', 'aperture-core' ), array() === $extra_caps, array() === $extra_caps ? __( 'aperture_staff holds only read + project access', 'aperture-core' ) : sprintf( /* translators: %s: comma-separated capability names. */ __( 'Extra capabilities present: %s', 'aperture-core' ), implode( ', ', $extra_caps ) ) ),
 		);
 	}
