@@ -2,7 +2,7 @@
 
 ## For photographers
 
-[Set up a test studio](STUDIO-GUIDE.md) with **Aperture Core 0.2.4**. Use sample information only.
+[Set up a test studio](STUDIO-GUIDE.md) with **Aperture Core 0.2.7**. Use sample information only.
 
 | I want to understand | Start here |
 | --- | --- |
@@ -22,7 +22,7 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | Review security before 0.3.0 | [Assessment and priorities](../adr/0009-assessment-addendum.md), [20 invariants](../governance/SECURITY.md#mandatory-security-invariants) and [release gates](../engineering/SECURITY-GATES.md) |
 | Start a change | [Contributor instructions](../governance/AGENTS.md), [coding style](../engineering/CODING_STYLE.md) and [PHP rules](../engineering/phpcs.xml) |
 | Find a variable, function, class or stored name | [PHP reference](SYMBOLS.md) |
-| Check this build | [Test summaries](UNIT-TESTS.md) and [verification results](../adr/evidence/v0.2.4.json) |
+| Check this build | [Test summaries](UNIT-TESTS.md) and [historical 0.2.4 results](../adr/evidence/v0.2.4.json) |
 | Review the approved upload design | [Upload workflow](UPLOADS.md) and [ADR 0006](../adr/0006-private-uploads.md) |
 | Trace how requests and records fit together | [Architecture](../architecture/ARCHITECTURE.md) and [implementation guide](../engineering/IMPLEMENTATION.md) |
 
@@ -42,6 +42,7 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0004 assignment cleanup addendum](../adr/0004-assignment-cleanup-addendum.md) | Deleted WordPress accounts and project assignment cleanup in 0.2.6 |
 | [0005](../adr/0005-source-and-documentation.md) | Source licensing and where to maintain explanations and evidence |
 | [0006](../adr/0006-private-uploads.md) | Private uploads and validation for 0.3.0, design approval only |
+| [0006 schema addendum](../adr/0006-schema-2-addendum.md) | Schema 2 approval, tradeoffs, migration and recovery |
 | [0007](../adr/0007-wordpress-minimum.md) | WordPress 7.2 minimum for 0.2.1 |
 | [0008](../adr/0008-studio-onboarding.md) | Owner onboarding and Studio Settings |
 | [0009](../adr/0009-security-hardening.md) | Structured input, settings receipts, access denials and bounded staff pages |

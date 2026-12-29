@@ -40,7 +40,7 @@ The filename exemptions apply to PSR-4 paths only. Preserve WordPress identifier
 | [ApertureCore\WordPress\Studio](../../src/WordPress/Studio.php) | Display and save owner-only studio details. |
 | [ApertureCore\WordPress\Admin](../../src/WordPress/Admin.php) | Register and render owner and staff screens. |
 | [ApertureCore\WordPress\Database](../../src/WordPress/Database.php) | Use the current WordPress session without replay after disconnection. |
-| [ApertureCore\WordPress\Schema](../../src/WordPress/Schema.php) | Check and install schema 1. |
+| [ApertureCore\WordPress\Schema](../../src/WordPress/Schema.php) | Verify schema 1 or 2 and resume authorized migrations. |
 | [ApertureCore\WordPress\Workspace](../../src/WordPress/Workspace.php) | Show drafts, client forms, assignments, history and recovery. |
 | [ApertureCore\Projects\Change](../../src/Projects/Change.php) | Normalize and validate a command. |
 | [ApertureCore\Projects\Records](../../src/Projects/Records.php) | Apply a change and audit it in one transaction. |
