@@ -2,7 +2,7 @@
 
 ## For photographers
 
-[Set up a test studio](STUDIO-GUIDE.md) with **Aperture Core 0.2.7**. Use sample information only.
+[Set up a test studio](STUDIO-GUIDE.md) and check the [current milestone](../product/ROADMAP.md). Use sample information only.
 
 | I want to understand | Start here |
 | --- | --- |

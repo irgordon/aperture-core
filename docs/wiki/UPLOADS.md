@@ -1,8 +1,14 @@
 # Uploads · Approved design for 0.3.0
 
-The owner approved [ADR 0006](../adr/0006-private-uploads.md) as a design only. The [active plugin](STUDIO-GUIDE.md) uses schema 1 and has no uploader. See the [development checkpoint](../adr/0011-verification-addendum.md).
+See the [roadmap](../product/ROADMAP.md) for status. On a configured disposable site, open Projects, choose a JPEG on a draft and select **Upload or retry**. After a reload select the same file and choose **Resume**. **Awaiting validation** means private bytes only. No image is ready. Cancel test transfers after use.
 
-## What the photographer would see
+### Disposable configuration
+
+Use schema 2, a secure browser context, a dedicated private volume and a local or development WordPress environment. The [loopback lab](../../tests/Integration/lab.py) shows the temporary configuration. Set `APERTURE_PRIVATE_ROOT` and inject `APERTURE_UPLOAD_LAB` only after checking writers, ACLs, denied direct access, all served paths, private request buffering and upstream body and rate limits. Use a non-root service account, owner-only permissions and a constant pinned approval. Never regenerate the approval from a live path on each request.
+
+Supply the reviewed `served` roots, `revision`, `trusted` assertion and byte values for `quota`, `scratch`, `file` and `chunk` after reserving overhead. Pin the site URL, revision, UID, null group, canonical root SHA-256, device and inode in `approval`. Change the revision when mappings change. The lab uses generated settings for one disposable site only. No production fallback. Disable the fixture to withdraw access. Keep private bytes and reservations together if a transfer needs recovery.
+
+## Full milestone design
 
 | Situation | Action | What Aperture would keep |
 | --- | --- | --- |
@@ -23,7 +29,7 @@ The file limit is **200 MB (200,000,000 bytes)**. A site or host can lower it. A
 
 ## Maintainer reference
 
-After authorization, assess [safe file opening](../adr/0006-private-uploads.md#private-file-opening-prototype) alongside the TIFF comparison before adding any tables. If the hosting setup cannot prevent a link change from redirecting a file operation, keep that location disabled.
+Assess [safe file opening](../adr/0006-private-uploads.md#private-file-opening-prototype) alongside the TIFF comparison before closing 0.3.0. If the hosting setup cannot prevent a link change from redirecting a file operation, keep that location disabled.
 
 The [PHP reference](SYMBOLS.md) remains the inventory of implemented code. The following existing methods would be reused.
 
@@ -38,7 +44,7 @@ The [PHP reference](SYMBOLS.md) remains the inventory of implemented code. The f
 
 ### Design reference
 
-These identifiers describe the approved design. No PHP classes, methods or stored keys have been added to the runtime.
+These identifiers describe the approved design. Some apply to later validation and setup work.
 
 | Name | Meaning |
 | --- | --- |
@@ -56,6 +62,6 @@ These identifiers describe the approved design. No PHP classes, methods or store
 | `aperture_cleanup_uploads` | Daily WP-Cron hook for expired transfers and pending file removal. |
 | `image.committed` | Planned owner-visible audit action after a successful save. |
 
-The [isolated upload prototype](SYMBOLS.md#isolated-upload-prototype) checks the defined plan and completion rules only, outside the package. See the [owner-approved exception and open protocol decisions](../adr/0014-kickoff-addendum.md#owner-approved-isolated-logic). At runtime implementation, document the actual WPCS names and responsibilities in the PHP reference. Record measured test results separately in the [unit test summary](UNIT-TESTS.md) and ADR.
+See the [transfer implementation](SYMBOLS.md#isolated-upload-prototype) and [checks](UNIT-TESTS.md).
 
 [Back to the wiki](readme.md)

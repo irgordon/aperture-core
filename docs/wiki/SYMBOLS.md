@@ -159,13 +159,13 @@ The table names combine the site prefix and `aperture_` with `clients`, `project
 
 ### Isolated upload prototype
 
-The following classes are outside `src/` and the package. They are not WordPress runtime symbols.
+These tested rules now run under `ApertureCore\Upload`. [Host](../../src/Upload/Host.php) verifies the injected profile. [Sessions](../../src/Upload/Sessions.php) checks current access, reserves capacity and serializes recovery, confirmation and cancellation. [Uploads](../../src/Upload/Uploads.php) owns the REST callbacks and Projects controls. Local bridges a bounded body to its checked stream and reports available space.
 
 | File and methods | Values |
 | --- | --- |
-| [Chunk_Plan](../../prototype/Upload/Chunk_Plan.php) · `parse()`, `offset()`, `length()`, `accepted_bytes()`, `same_as()`, `chunk()` | Check the fixed plan against passed-in limits and decode lowercase hexadecimal digests; derive progress and classify measured chunks as append, replay, gap or mismatch. |
-| [Request_Fields](../../prototype/Upload/Request_Fields.php) · `completion()`, `chunk_index()`, `allowed_extension()`, `creation_metadata()`, `same_creation()`, `error_status()` | Check typed step/count and zero-based index, normalize the display basename, compare canonical creation fields and plan, and map approved refusal statuses. No transport or authorization. |
-| [Session_Rules](../../prototype/Upload/Session_Rules.php) · `deadline()`, `chunk()`, `after_chunk()`, `terminal_action()`, `completion()`, `after_success()`, `cancellation()` | Classify a supplied snapshot and project a confirmed chunk, seal or successful step advancement. A work decision never performs work or records an attempt; the future caller must establish authority, locks and durable state. |
+| [Chunk_Plan](../../src/Upload/Chunk_Plan.php) · `parse()`, `offset()`, `length()`, `accepted_bytes()`, `same_as()`, `chunk()` | Check the fixed plan against passed-in limits and decode lowercase hexadecimal digests; derive progress and classify measured chunks as append, replay, gap or mismatch. |
+| [Request_Fields](../../src/Upload/Request_Fields.php) · `completion()`, `chunk_index()`, `allowed_extension()`, `creation_metadata()`, `same_creation()`, `error_status()` | Check typed step/count and zero-based index, normalize the display basename, compare canonical creation fields and plan, and map approved refusal statuses. No transport or authorization. |
+| [Session_Rules](../../src/Upload/Session_Rules.php) · `deadline()`, `chunk()`, `after_chunk()`, `terminal_action()`, `completion()`, `after_success()`, `cancellation()` | Classify a supplied snapshot and project a confirmed chunk, seal or successful step advancement. A work decision never performs work or records an attempt; the session service must establish authority, locks and durable state. |
 
 [Back to the wiki](readme.md)
 
