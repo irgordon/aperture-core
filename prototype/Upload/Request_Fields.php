@@ -60,16 +60,70 @@ final readonly class Request_Fields {
 	}
 
 	/**
-	 * Require the two named creation metadata fields. This is not normalization
-	 * or a complete creation request validator.
+	 * Check the request identity and normalize the display basename only.
 	 *
 	 * @param mixed $request_id Unmodified request identity.
 	 * @param mixed $display_name Unmodified display name.
-	 * @throws RuntimeException Missing field or wrong type.
+	 * @return array{request_id:string,display_name:string}
+	 * @throws RuntimeException Invalid metadata.
 	 */
-	public static function creation_metadata( mixed $request_id, mixed $display_name ): void {
-		if ( ! is_string( $request_id ) || '' === $request_id || ! is_string( $display_name ) || '' === $display_name ) {
+	public static function creation_metadata( mixed $request_id, mixed $display_name ): array {
+		if ( ! is_string( $request_id ) || ! preg_match( '/^[a-f0-9]{32}$/D', $request_id )
+			|| ! is_string( $display_name ) || ! preg_match( '/^[^\p{Cc}]+$/uD', $display_name ) ) {
 			throw new RuntimeException( 'input' );
 		}
+		$name  = str_replace( '\\', '/', $display_name );
+		$slash = strrpos( $name, '/' );
+		if ( false !== $slash ) {
+			$name = substr( $name, $slash + 1 );
+		}
+		if ( ! preg_match( '/^[^\p{Cc}]{1,191}$/uD', $name ) ) {
+			throw new RuntimeException( 'input' );
+		}
+		$dot = strrpos( $name, '.' );
+		if ( false === $dot || 0 === $dot ) {
+			throw new RuntimeException( 'input' );
+		}
+		$extension = strtolower( substr( $name, $dot ) );
+		if ( ! self::allowed_extension( $extension ) ) {
+			throw new RuntimeException( 'input' );
+		}
+		return array(
+			'request_id'   => $request_id,
+			'display_name' => substr( $name, 0, $dot ) . $extension,
+		);
+	}
+
+	/**
+	 * Compare normalized creation fields and the complete immutable plan.
+	 * The caller must already have checked uploader, project, client and membership.
+	 *
+	 * @param array<string,string> $saved Saved canonical metadata.
+	 * @param array<string,string> $submitted Checked canonical metadata.
+	 * @param Chunk_Plan           $saved_plan Saved immutable plan.
+	 * @param Chunk_Plan           $submitted_plan Submitted checked plan.
+	 * @phpstan-param array{request_id:string,display_name:string} $saved
+	 * @phpstan-param array{request_id:string,display_name:string} $submitted
+	 */
+	public static function same_creation( array $saved, array $submitted, Chunk_Plan $saved_plan, Chunk_Plan $submitted_plan ): bool {
+		return $saved['request_id'] === $submitted['request_id']
+			&& $saved['display_name'] === $submitted['display_name']
+			&& $saved_plan->same_as( $submitted_plan );
+	}
+
+	/**
+	 * Map approved refusal labels without performing transport or authorization.
+	 *
+	 * @param string $reason Internal refusal label.
+	 * @throws RuntimeException Unknown refusal.
+	 */
+	public static function error_status( string $reason ): int {
+		return match ( $reason ) {
+			'input', 'empty_file' => 400,
+			'conflict', 'gap', 'mismatch', 'closed', 'expire', 'reject_exhausted', 'busy' => 409,
+			'not_found' => 404,
+			'blocked' => 503,
+			default => throw new RuntimeException( 'state' ),
+		};
 	}
 }

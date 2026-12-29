@@ -36,7 +36,7 @@ final readonly class Chunk_Plan {
 	 *
 	 * @param mixed $total_bytes Submitted JSON integer.
 	 * @param mixed $chunk_bytes Submitted JSON integer.
-	 * @param mixed $digests Decoded digest list, not its wire representation.
+	 * @param mixed $digests Ordered lowercase hexadecimal SHA-256 values.
 	 * @param int   $file_limit Effective site and host file limit.
 	 * @param int   $chunk_limit Effective site and host chunk limit.
 	 * @throws RuntimeException Empty file or invalid plan.
@@ -55,10 +55,14 @@ final readonly class Chunk_Plan {
 		}
 		$valid = array();
 		foreach ( $digests as $digest ) {
-			if ( ! is_string( $digest ) || 32 !== strlen( $digest ) ) {
+			if ( ! is_string( $digest ) || ! preg_match( '/^[a-f0-9]{64}$/D', $digest ) ) {
 				throw new RuntimeException( 'input' );
 			}
-			$valid[] = $digest;
+			$binary = hex2bin( $digest );
+			if ( false === $binary ) {
+				throw new RuntimeException( 'input' );
+			}
+			$valid[] = $binary;
 		}
 		return new self( $total_bytes, $chunk_bytes, $count, $valid );
 	}
@@ -119,6 +123,9 @@ final readonly class Chunk_Plan {
 	 */
 	public function chunk( int $next_index, int $index, int $length, string $digest ): string {
 		$this->accepted_bytes( $next_index );
+		if ( $index >= $this->count ) {
+			return 'conflict';
+		}
 		$expected = $this->length( $index );
 		if ( $index > $next_index ) {
 			return 'gap';

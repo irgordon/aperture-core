@@ -72,14 +72,38 @@ final readonly class Session_Rules {
 	 * @param bool   $host_ready Caller-established storage and current limits.
 	 */
 	public function chunk( int $index, int $length, string $digest, int $now, bool $host_ready ): string {
-		if ( 'receiving' !== $this->state ) {
-			return 'not_receiving';
+		if ( ! in_array( $this->state, array( 'receiving', 'validating', 'committed' ), true ) ) {
+			return 'closed';
 		}
-		if ( $now >= $this->expires_at ) {
-			return 'expire';
+		$terminal = $this->terminal_action( $now );
+		if ( null !== $terminal ) {
+			return $terminal;
 		}
 		$decision = $this->plan->chunk( $this->next_index, $index, $length, $digest );
+		if ( 'append' === $decision && 'receiving' !== $this->state ) {
+			return 'conflict';
+		}
 		return 'append' === $decision && ! $host_ready ? 'blocked' : $decision;
+	}
+
+	/**
+	 * Project a newly confirmed chunk after the caller completes the append.
+	 * The caller must establish authority, hold the lock and sync the verified bytes.
+	 * Save the projected cursor and deadline together before acknowledging.
+	 *
+	 * @param int    $index Confirmed chunk index.
+	 * @param int    $length Measured length.
+	 * @param string $digest Measured binary SHA-256.
+	 * @param int    $event_at Caller-supplied confirmation time.
+	 * @throws RuntimeException Invalid confirmation or expired receiving state.
+	 */
+	public function after_chunk( int $index, int $length, string $digest, int $event_at ): self {
+		if ( 'receiving' !== $this->state || $event_at >= $this->expires_at
+			|| 'append' !== $this->plan->chunk( $this->next_index, $index, $length, $digest ) ) {
+			throw new RuntimeException( 'state' );
+		}
+		$deadline = max( $this->expires_at, self::deadline( $event_at ) );
+		return new self( $this->plan, $this->next_index + 1, 'receiving', null, 0, $deadline );
 	}
 
 	/**
@@ -94,8 +118,7 @@ final readonly class Session_Rules {
 			return null;
 		}
 		if ( $now >= $this->expires_at ) {
-			// ADR 0006 does not choose the saved reason when both apply.
-			return 2 === $this->validation_attempts ? 'expire_or_reject_exhausted' : 'expire';
+			return 'expire';
 		}
 		return 2 === $this->validation_attempts ? 'reject_exhausted' : null;
 	}
@@ -146,7 +169,7 @@ final readonly class Session_Rules {
 			return $this->decision( 'conflict', 409 );
 		}
 		if ( ! $host_ready ) {
-			return $this->decision( 'blocked', null );
+			return $this->decision( 'blocked', Request_Fields::error_status( 'blocked' ) );
 		}
 		if ( 'seal' === $step ) {
 			return $this->decision( 'seal', null );
@@ -164,7 +187,7 @@ final readonly class Session_Rules {
 	 * @throws RuntimeException Invalid transition.
 	 */
 	public function after_success( string $action, int $event_at, ?string $public_ref = null ): self {
-		if ( 'seal' === $action && 'receiving' === $this->state && $this->next_index === $this->plan->count && null === $public_ref ) {
+		if ( 'seal' === $action && 'receiving' === $this->state && $this->next_index === $this->plan->count && $event_at < $this->expires_at && null === $public_ref ) {
 			return new self( $this->plan, $this->next_index, 'validating', 'integrity', 0, self::deadline( $event_at ) );
 		}
 		if ( 'validating' === $this->state && $action === $this->validation_step && $this->validation_attempts > 0 ) {
@@ -190,8 +213,7 @@ final readonly class Session_Rules {
 		}
 		$terminal = $this->terminal_action( $now );
 		if ( null !== $terminal ) {
-			// No terminal precedence for cancellation is specified.
-			return 'cancel_or_' . $terminal;
+			return $terminal;
 		}
 		return in_array( $this->state, array( 'receiving', 'validating' ), true ) ? 'cancel' : 'closed';
 	}
@@ -200,7 +222,7 @@ final readonly class Session_Rules {
 	 * Construct a decision with no implied write on success or failure.
 	 *
 	 * @param string      $action Internal action, not a wire error code.
-	 * @param int|null    $status Defined HTTP response, or null for work or an unresolved status.
+	 * @param int|null    $status Defined HTTP response, or null for work.
 	 * @param int|null    $record_attempts Start count to persist before validation work.
 	 * @param string|null $public_ref Original receipt only for committed replay.
 	 * @return array{action:string,status:?int,record_attempts:?int,public_ref:?string}
