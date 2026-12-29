@@ -168,3 +168,16 @@ The following classes are outside `src/` and the package. They are not WordPress
 | [Session_Rules](../../prototype/Upload/Session_Rules.php) · `deadline()`, `chunk()`, `after_chunk()`, `terminal_action()`, `completion()`, `after_success()`, `cancellation()` | Classify a supplied snapshot and project a confirmed chunk, seal or successful step advancement. A work decision never performs work or records an attempt; the future caller must establish authority, locks and durable state. |
 
 [Back to the wiki](readme.md)
+
+## Private storage
+
+These internal types live under `ApertureCore\Storage`. See the [provider contract](../adr/0015-implementation-addendum.md). They register no routes or settings.
+
+| Symbol | Purpose |
+| --- | --- |
+| [Provider](../../src/Storage/Provider.php) | Verify a root, create, inspect, append, read bounded slices, reconcile confirmed digests and delete eligible objects. |
+| [Local](../../src/Storage/Local.php) | Check the configured canonical root against injected site, revision, root fingerprint, device, inode, service identity and optional dedicated group. The host callback supplies a current mapping and trust review including ACLs, service groups and writers. Never derive approval from request fields. |
+| [File_Identity](../../src/Storage/File_Identity.php) | Compare structural fields separately from size and modification time. |
+| [Storage_Error](../../src/Storage/Storage_Error.php) | Return only an approved reason. Keep native errors private. |
+
+The caller generates a random 32-byte key, uses lowercase hex for the provider and binds it to the session before creation. Pass a verified chunk stream at its starting position. The caller owns the input. A read consumer receives byte strings only. Pass confirmed lengths and binary SHA-256 values in order to reconcile. The session service must serialize cursor changes and quota release. A successful unlink returns true. Verified absence returns false. Both require checking durable accounting before crediting space.

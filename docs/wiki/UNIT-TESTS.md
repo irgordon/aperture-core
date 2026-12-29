@@ -108,3 +108,7 @@ The [browser walkthrough](../../tests/Integration/studio.py) exercises the actua
 After approval, add a dated entry for the exact source revision, PHP and PHPUnit versions, suite counts, assertions, skipped cases, failures and evidence location. Explain each new case here. Record cross-system behavior, limitations and decisions in the relevant ADR. For migration changes, repeat the [preservation exercises](../adr/0004-schema.md#historical-evidence-required-for-010) on real databases.
 
 [Back to the wiki](readme.md)
+
+## Local storage provider
+
+The fresh WordPress lab runs [storage.php](../../tests/Integration/storage.php) with an unprivileged account and a temporary private directory. It checks exclusive creation and modes with umask 0022, partial append recovery, bounded reading under lock, traversal, symlink and directory refusals, eligibility and repeated deletion, and missing or unwritable roots. The separate reopen probe still exercises substitution and repeated offsets. Neither proves the live host or database reclamation.
