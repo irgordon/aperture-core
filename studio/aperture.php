@@ -4,7 +4,7 @@
  * Description:       Private client proofing, revision-bound approvals, audited manual payments, and controlled ZIP delivery for a photography studio.
  * Version:           1.0.0
  * Requires at least: 7.2
- * Requires PHP:      8.3
+ * Requires PHP:      8.4
  * Author:            Ian R. Gordon
  * License:           BSD-3-Clause
  * Text Domain:       aperture-core
@@ -21,8 +21,8 @@ defined( 'ABSPATH' ) || exit;
 
 const VERSION      = '1.0.0';
 const MIN_WP       = '7.2';
-const MIN_PHP_ID   = 80300;
-const MIN_PHP_TEXT = '8.3.0';
+const MIN_PHP_ID   = 80400;
+const MIN_PHP_TEXT = '8.4.0';
 
 define( 'APERTURE_CORE_FILE', __FILE__ );
 define( 'APERTURE_CORE_DIR', plugin_dir_path( __FILE__ ) );
@@ -55,7 +55,7 @@ function imagick_tiff_available(): bool {
 }
 
 /**
- * Verify strict PHP 8.3+ and WordPress 7.2+ floor before loading code or touching schema (OP-2).
+ * Verify strict PHP 8.4+ and WordPress 7.2+ floor before loading code or touching schema (OP-2).
  */
 function environment_errors(): array {
 	global $wp_version;
