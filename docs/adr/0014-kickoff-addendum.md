@@ -10,6 +10,10 @@ This checkpoint organizes the next engineering work; it grants no new implementa
 
 ## Entry gates
 
+**Current status.** [ADR 0015](0015-storage-upload-protocol.md) supersedes the implementation blocks below. Schema 2 merged in 0.2.7. Host and TIFF evidence are deferred under explicit assumptions. Upload development is unblocked. The table and prototype notes below preserve the earlier decisions.
+
+### Historical gates
+
 | Work | Status | Evidence needed |
 | --- | --- | --- |
 | Reference host containment | UNKNOWN — blocked | Actual PHP service identity, filesystem, trusted writers, public mappings, private root and scratch, effective codec policy, limits and negative probes. Demonstrate exclusive creation, identity-checked reopen, safe deletion and denied anonymous access. |

@@ -15,7 +15,7 @@ Development has started on 0.3.0. Private uploads add a feature and new tables, 
 | [0.2.2](../adr/0009-security-hardening.md) | Harden input, audit and bounded administration | [Release evidence](../adr/0009-release-addendum.md). No new PRD closures. | Security patch on the existing schema |
 | [0.2.3](../adr/0010-stabilization.md) | Engineering stabilization | [Verification](../adr/0010-verification-addendum.md) | No new product milestone |
 | [0.2.4](../adr/0013-studio-patch.md) | Draft corrections and member lists | [Private file checks](../adr/0014-php-reopen.md) remain separate | No schema change |
-| 0.3.0 | Private local storage, resumable upload and validation on schema 2 | UP-1, UP-2, OP-2 remain open | [Design](../adr/0006-private-uploads.md) and [development scope](../adr/0011-upload-prerequisites.md). |
+| 0.3.0 | Private local storage, resumable upload and validation on schema 2 | UP-1, UP-2, OP-2 remain open | [Design](../adr/0006-private-uploads.md) and [storage interface, protocol and assumptions](../adr/0015-storage-upload-protocol.md). |
 | 0.4.0 | Action Scheduler, watermarked proofs, image limits measured on the reference host | PR-1, PR-2 | Action Scheduler dependency |
 | 0.5.0 | Invitations, client sessions, portal, selections, comments, approval | PR-3, PR-4, DL-3, AC-1, AC-3 | Token and session design |
 | 0.6.0 | Manual payment, finals, release, download grants | SO-1, DL-1, DL-2, DL-4, PY-4 | Release manifest and grants |
