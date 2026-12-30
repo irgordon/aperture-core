@@ -866,8 +866,13 @@ final class Portal {
 			Security::deny( 'revision_mismatch', 404 );
 		}
 
+		$file = Media::open_private_file( (string) $asset->derivative_rel_path );
+		if ( null === $file ) {
+			Security::deny( 'media_unavailable', 404 );
+		}
+
 		Media::stream_private_file(
-			(string) $asset->derivative_rel_path,
+			$file,
 			(string) $asset->mime_type,
 			(string) $asset->display_label,
 			true
@@ -1544,14 +1549,19 @@ final class Portal {
 			Security::deny( 'project_scope_denied' );
 		}
 
+		$file = Media::open_private_file( $match['derivative_rel_path'] );
+		if ( null === $file ) {
+			Security::deny( 'media_unavailable', 404 );
+		}
+
 		if ( ! self::claim_download( $release ) ) {
 			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'download_limit_reached' );
 			self::redirect_with_message( 'err_download' );
 		}
 
-		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'file_downloaded' );
+		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'file_transfer_started' );
 		Media::stream_private_file(
-			$match['derivative_rel_path'],
+			$file,
 			(string) $asset->mime_type,
 			'' !== $match['display_label'] ? $match['display_label'] : (string) $asset->display_label,
 			false
@@ -1574,14 +1584,19 @@ final class Portal {
 			self::redirect_with_message( 'err_download' );
 		}
 
+		$file = Media::open_private_file( (string) $release->zip_rel_path );
+		if ( null === $file ) {
+			Security::deny( 'media_unavailable', 404 );
+		}
+
 		if ( ! self::claim_download( $release ) ) {
 			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'download_limit_reached' );
 			self::redirect_with_message( 'err_download' );
 		}
 
-		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'zip_downloaded' );
+		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'zip_transfer_started' );
 		Media::stream_private_file(
-			(string) $release->zip_rel_path,
+			$file,
 			'application/zip',
 			'release-' . (int) $release->id . '.zip',
 			false

@@ -70,4 +70,4 @@ Compare findings by file, enclosing method, rule identifier, message and count. 
 
 ## Portal authorization
 
-The [Step 3 addendum](0019-portal-binding-addendum.md) specifies how sessions retain their original grant and release on schema 1.0.0. The [Step 4 addendum](0019-client-csrf-addendum.md) covers submitted client CSRF tokens. One-time link presentation remains separate. The schema verifier and pending-operation pause remain in force.
+The [Step 3 addendum](0019-portal-binding-addendum.md) specifies how sessions retain their original grant and release on schema 1.0.0. The [Step 4 addendum](0019-client-csrf-addendum.md) covers submitted client CSRF tokens. The [Step 5 addendum](0019-private-delivery-addendum.md) covers private link presentation, file containment and allowance claims. The schema verifier and pending-operation pause remain in force.

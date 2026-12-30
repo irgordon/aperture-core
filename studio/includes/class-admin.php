@@ -1076,12 +1076,6 @@ final class Admin {
 			)
 		);
 
-		$invite_flash_key = 'ap_inv_link_' . $project_id . '_' . get_current_user_id();
-		$fresh_invite_url = $is_owner ? get_transient( $invite_flash_key ) : false;
-		if ( is_string( $fresh_invite_url ) ) {
-			delete_transient( $invite_flash_key );
-		}
-
 		$decoded        = $approval ? json_decode( (string) $approval->selected_asset_ids_json, true ) : null;
 		$approved_ids   = is_array( $decoded ) ? $decoded : array();
 		$missing_finals = 0;
@@ -1117,12 +1111,6 @@ final class Admin {
 					$project_id
 				)
 			);
-		}
-
-		$download_flash_key = 'ap_dl_link_' . $project_id . '_' . get_current_user_id();
-		$fresh_download_url = $can_deliver ? get_transient( $download_flash_key ) : false;
-		if ( is_string( $fresh_download_url ) ) {
-			delete_transient( $download_flash_key );
 		}
 
 		$latest_id = $latest_release instanceof \stdClass ? filter_var( $latest_release->id ?? null, FILTER_VALIDATE_INT ) : false;
@@ -1176,20 +1164,6 @@ final class Admin {
 			<h1><?php echo esc_html( (string) $project->title ); ?> <span style="font-size:14px;font-weight:normal;">(<?php /* translators: %d: proofing round number. */ printf( esc_html__( 'Round %d', 'aperture-core' ), (int) $rev ); ?>)</span></h1>
 
 			<?php self::render_flash_notice(); ?>
-
-			<?php if ( is_string( $fresh_invite_url ) && '' !== $fresh_invite_url ) : ?>
-				<div class="notice notice-success">
-					<p><strong><?php esc_html_e( 'Client Invitation Link Generated (copy now — stored hashed and not shown again):', 'aperture-core' ); ?></strong><br>
-					<input type="text" readonly class="large-text" value="<?php echo esc_attr( $fresh_invite_url ); ?>" onclick="this.select();"></p>
-				</div>
-			<?php endif; ?>
-
-			<?php if ( is_string( $fresh_download_url ) && '' !== $fresh_download_url ) : ?>
-				<div class="notice notice-success">
-					<p><strong><?php esc_html_e( 'Client Download Link Generated (copy now — stored hashed and not shown again):', 'aperture-core' ); ?></strong><br>
-					<input type="text" readonly class="large-text" value="<?php echo esc_attr( $fresh_download_url ); ?>" onclick="this.select();"></p>
-				</div>
-			<?php endif; ?>
 
 			<div class="aperture-summary-strip">
 				<span><strong><?php esc_html_e( 'Status:', 'aperture-core' ); ?></strong> <span class="aperture-badge aperture-badge-<?php echo esc_attr( (string) $project->status ); ?>"><?php echo esc_html( ucfirst( (string) $project->status ) ); ?></span></span>
@@ -2165,7 +2139,6 @@ final class Admin {
 			),
 			Security::private_home_url()
 		);
-		set_transient( 'ap_inv_link_' . $project_id . '_' . $uid, $portal_url, 10 * MINUTE_IN_SECONDS );
 
 		$client = $wpdb->get_row(
 			$wpdb->prepare(
@@ -2187,7 +2160,7 @@ final class Admin {
 		}
 
 		Security::audit( 'user:' . $uid, 'invite.publish', 'project:' . $project_id, 'commit', 'invite_issued_rev_' . $rev );
-		self::redirect_project( $project_id, 'invite_sent' );
+		self::present_link( $project_id, $portal_url, 'proofs' );
 	}
 
 	/**
@@ -2391,7 +2364,7 @@ final class Admin {
 		}
 
 		Security::audit( 'user:' . $uid, 'release.create', 'project:' . $project_id, 'commit', 'released_rev_' . (int) $project->proofing_revision );
-		self::redirect_project( $project_id, 'released', 'release' );
+		self::present_link( $project_id, $result['url'], 'release' );
 	}
 
 	/**
@@ -2515,7 +2488,7 @@ final class Admin {
 			self::redirect_project( $project_id, 'err_blocked', 'release' );
 		}
 		Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'access_restored_fresh_release' );
-		self::redirect_project( $project_id, 'release_restored', 'release' );
+		self::present_link( $project_id, $result['url'], 'release' );
 	}
 
 	/**
@@ -2525,9 +2498,9 @@ final class Admin {
 	 * @param object $project Project.
 	 * @param int    $uid Uid.
 	 * @param int    $restore_id Owner-authorized revoked release, or zero for ordinary creation.
-	 * @return int|string Release ID on success, blocker reason code on failure.
+	 * @return array{url:string}|string Private URL on success, blocker reason code on failure.
 	 */
-	private static function create_release( object $project, int $uid, int $restore_id = 0 ): int|string {
+	private static function create_release( object $project, int $uid, int $restore_id = 0 ): array|string {
 		global $wpdb;
 
 		$project_id = (int) $project->id;
@@ -2677,7 +2650,6 @@ final class Admin {
 			),
 			Security::private_home_url()
 		);
-		set_transient( 'ap_dl_link_' . $project_id . '_' . $uid, $download_url, 10 * MINUTE_IN_SECONDS );
 
 		$wpdb->update(
 			Schema::table( 'projects' ),
@@ -2690,7 +2662,42 @@ final class Admin {
 			array( '%d' )
 		);
 
-		return $release_id;
+		return array( 'url' => $download_url );
+	}
+
+	/**
+	 * Display the bearer only in the issuing POST response.
+	 *
+	 * @param int    $project_id Authorized project.
+	 * @param string $url        Client link.
+	 * @param string $tab        Project tab to return to.
+	 */
+	private static function present_link( int $project_id, string $url, string $tab ): never {
+		if ( headers_sent() ) {
+			exit;
+		}
+		Security::send_private_nocache_headers();
+		$return_url = admin_url( 'admin.php?page=aperture-projects&project_id=' . $project_id . '&tab=' . $tab );
+		$title      = 'proofs' === $tab ? __( 'Client invitation', 'aperture-core' ) : __( 'Client download link', 'aperture-core' );
+		?>
+		<!doctype html>
+		<html <?php language_attributes(); ?>>
+		<head>
+			<meta charset="<?php bloginfo( 'charset' ); ?>">
+			<meta name="viewport" content="width=device-width, initial-scale=1">
+			<title><?php echo esc_html( $title ); ?></title>
+		</head>
+		<body>
+			<main>
+				<h1><?php echo esc_html( $title ); ?></h1>
+				<p><label for="client-link"><?php esc_html_e( 'Copy this private link now. It will not appear on the project page.', 'aperture-core' ); ?></label></p>
+				<textarea id="client-link" readonly autocomplete="off" rows="5" cols="40"><?php echo esc_textarea( $url ); ?></textarea>
+				<p><a href="<?php echo esc_url( $return_url ); ?>"><?php esc_html_e( 'Return to project', 'aperture-core' ); ?></a></p>
+			</main>
+		</body>
+		</html>
+		<?php
+		exit;
 	}
 
 	/**
@@ -2974,14 +2981,11 @@ final class Admin {
 			'assignment_updated'   => array( 'success', __( 'Assignment updated. The change applies to the next request.', 'aperture-core' ) ),
 			'upload_done'          => array( 'success', __( 'Upload complete.', 'aperture-core' ) ),
 			'upload_partial'       => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
-			'invite_sent'          => array( 'success', __( 'Invitation issued. The one-time link is shown below and was emailed to the client.', 'aperture-core' ) ),
 			'proofing_reopened'    => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
 			'payment_recorded'     => array( 'success', __( 'Payment entry recorded.', 'aperture-core' ) ),
 			'hold_cleared'         => array( 'success', __( 'Partial refund hold cleared.', 'aperture-core' ) ),
-			'released'             => array( 'success', __( 'Gallery released. The one-time download link is shown below.', 'aperture-core' ) ),
 			'release_extended'     => array( 'success', __( 'Release expiry extended.', 'aperture-core' ) ),
 			'release_revoked'      => array( 'success', __( 'Release revoked. Client access stops on the next request.', 'aperture-core' ) ),
-			'release_restored'     => array( 'success', __( 'Access restored with a fresh release and a new download link, shown below.', 'aperture-core' ) ),
 			'err_invalid'          => array( 'error', __( 'The submission was incomplete or invalid. Nothing was changed.', 'aperture-core' ) ),
 			'err_blocked'          => array( 'error', __( 'That action is blocked by the current project state. Nothing was changed.', 'aperture-core' ) ),
 			'err_upload_failed'    => array( 'error', __( 'No files could be uploaded. Check the file type, size, and pixel limits.', 'aperture-core' ) ),

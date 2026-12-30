@@ -404,6 +404,10 @@ final class Security {
 			return new \WP_Error( 'bad_storage_path', __( 'Storage directory path cannot be empty.', 'aperture-core' ) );
 		}
 
+		if ( is_link( untrailingslashit( $trimmed ) ) ) {
+			return new \WP_Error( 'unusable_storage', __( 'Private storage cannot be a symbolic link.', 'aperture-core' ) );
+		}
+
 		if ( ! is_dir( $trimmed ) ) {
 			if ( ! $create_if_missing ) {
 				return new \WP_Error( 'missing_storage_dir', __( 'Configured private storage directory does not exist yet. Save settings to initialize it.', 'aperture-core' ) );
@@ -473,11 +477,11 @@ final class Security {
 	 */
 	private static function harden_directory( string $real_dir ): void {
 		$htaccess = $real_dir . DIRECTORY_SEPARATOR . '.htaccess';
-		if ( ! file_exists( $htaccess ) ) {
+		if ( ! is_link( $htaccess ) && ! file_exists( $htaccess ) ) {
 			@file_put_contents( $htaccess, "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n" );
 		}
 		$index = $real_dir . DIRECTORY_SEPARATOR . 'index.php';
-		if ( ! file_exists( $index ) ) {
+		if ( ! is_link( $index ) && ! file_exists( $index ) ) {
 			@file_put_contents( $index, "<?php\nhttp_response_code(403);\nexit;\n" );
 		}
 	}
@@ -500,43 +504,38 @@ final class Security {
 	 * @return string|\WP_Error Resolved absolute path, or an error.
 	 */
 	public static function resolve_contained_path( string $rel_path, bool $must_exist = true ): string|\WP_Error {
-		if ( '' === $rel_path || str_contains( $rel_path, '..' ) || str_contains( $rel_path, "\0" ) ) {
+		if ( ! preg_match( '#\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+\z#', $rel_path ) ) {
 			return new \WP_Error( 'invalid_rel_path', __( 'Invalid storage key.', 'aperture-core' ) );
 		}
 
-		$root = self::get_storage_root();
-		if ( is_wp_error( $root ) ) {
-			return $root;
+		clearstatcache( true );
+		$dir = self::get_storage_root();
+		if ( is_wp_error( $dir ) ) {
+			return $dir;
 		}
 
-		$clean_rel = ltrim( str_replace( array( '/', '\\' ), DIRECTORY_SEPARATOR, $rel_path ), DIRECTORY_SEPARATOR );
-		$full      = $root . DIRECTORY_SEPARATOR . $clean_rel;
-
-		if ( $must_exist ) {
-			$real_file = realpath( $full );
-			if ( false === $real_file || ! is_file( $real_file ) ) {
-				return new \WP_Error( 'missing_file', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
+		$parts = explode( '/', $rel_path );
+		$leaf  = array_pop( $parts );
+		$error = new \WP_Error( 'media_unavailable', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
+		foreach ( $parts as $part ) {
+			$dir .= DIRECTORY_SEPARATOR . $part;
+			if ( is_link( $dir ) ) {
+				return $error;
 			}
-			if ( ! str_starts_with( $real_file, $root . DIRECTORY_SEPARATOR ) ) {
-				return new \WP_Error( 'containment_violation', __( 'Path containment check failed.', 'aperture-core' ) );
+			if ( ! is_dir( $dir ) && ( $must_exist || ! wp_mkdir_p( $dir ) ) ) {
+				return $error;
 			}
-			return $real_file;
-		}
-
-		$dir = dirname( $full );
-		if ( ! is_dir( $dir ) ) {
-			if ( ! wp_mkdir_p( $dir ) ) {
-				return new \WP_Error( 'mkdir_failed', __( 'Failed to create storage subdirectory.', 'aperture-core' ) );
+			clearstatcache( true );
+			if ( realpath( $dir ) !== $dir || ! is_dir( $dir ) ) {
+				return $error;
 			}
-			@chmod( $dir, 0750 );
 		}
 
-		$real_dir = realpath( $dir );
-		if ( false === $real_dir || ! str_starts_with( $real_dir . DIRECTORY_SEPARATOR, $root . DIRECTORY_SEPARATOR ) ) {
-			return new \WP_Error( 'containment_violation', __( 'Directory containment check failed.', 'aperture-core' ) );
+		$file = $dir . DIRECTORY_SEPARATOR . $leaf;
+		if ( is_link( $file ) || ( $must_exist ? ! is_file( $file ) || realpath( $file ) !== $file : file_exists( $file ) ) ) {
+			return $error;
 		}
-
-		return $real_dir . DIRECTORY_SEPARATOR . basename( $full );
+		return $file;
 	}
 
 	/**

@@ -17,6 +17,7 @@ from playwright.sync_api import sync_playwright
 from studio import PACKAGE, PROJECTS, SETTINGS, POST, check, login, run
 
 HERE = Path(__file__).resolve().parent
+MAIL_SINK = "sendmail_path=" + (shutil.which("true") or "/bin/true")
 
 
 def execute(*args, **kw):
@@ -115,7 +116,7 @@ class Site:
         def ready():
             with socket.create_connection(address, timeout=.3):
                 return True
-        args = ["php", "-d", "sendmail_path=/bin/true", "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
+        args = ["php", "-d", MAIL_SINK, "-d", "upload_max_filesize=8M", "-d", "post_max_size=10M",
                 "-d", "memory_limit=512M", "-d", "opcache.enable=0",
                 "-d", "display_errors=0", "-S", address[0] + ":" + str(address[1]), "-t", str(self.root)]
         with background(args, self.tmp / "php.log") as server:

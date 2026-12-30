@@ -310,11 +310,12 @@ final class Media {
 		$used_names  = array();
 
 		foreach ( $final_assets as $asset ) {
-			$real_path = Security::resolve_contained_path( (string) $asset->derivative_rel_path, true );
-			if ( is_wp_error( $real_path ) ) {
-				return $real_path;
+			$key  = (string) $asset->derivative_rel_path;
+			$file = self::open_private_file( $key );
+			if ( null === $file ) {
+				return new \WP_Error( 'media_unavailable', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
 			}
-			$size         = (int) filesize( $real_path );
+			$size         = $file['size'];
 			$total_bytes += $size;
 			if ( self::MAX_ZIP_BYTES < $total_bytes ) {
 				return new \WP_Error( 'zip_budget_exceeded', __( 'Gallery exceeds the 64 MB shared-hosting ZIP archive budget.', 'aperture-core' ) );
@@ -329,7 +330,7 @@ final class Media {
 			}
 			$used_names[ strtolower( $base_name ) ] = true;
 			$entries[]                              = array(
-				'path' => $real_path,
+				'file' => $file,
 				'name' => $base_name,
 			);
 		}
@@ -341,12 +342,19 @@ final class Media {
 		}
 
 		$zip = new \ZipArchive();
-		if ( true !== $zip->open( $zip_dest, \ZipArchive::CREATE | \ZipArchive::OVERWRITE ) ) {
+		if ( true !== $zip->open( $zip_dest, \ZipArchive::CREATE | \ZipArchive::EXCL ) ) {
 			return new \WP_Error( 'zip_open_failed', __( 'Could not create private ZIP archive.', 'aperture-core' ) );
 		}
 
 		foreach ( $entries as $item ) {
-			$zip->addFile( $item['path'], $item['name'] );
+			$file = $item['file'];
+			$data = $file['handle']->fread( $file['size'] );
+			if ( false === $data || strlen( $data ) !== $file['size'] || ! $zip->addFromString( $item['name'], $data ) ) {
+				$zip->unchangeAll();
+				$zip->close();
+				return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+			}
+			unset( $data );
 		}
 
 		if ( ! $zip->close() ) {
@@ -359,50 +367,74 @@ final class Media {
 	}
 
 	/**
-	 * Stream a private derivative or archive with no-store headers and chunked output buffering safety.
+	 * Bind the opened descriptor to the checked directory entry.
 	 *
-	 * @param string $rel_path         Relative storage key.
-	 * @param string $mime_type        Content-Type to send.
-	 * @param string $download_filename Download filename ('' to use the stored basename).
-	 * @param bool   $inline           Send Content-Disposition inline instead of attachment.
+	 * @param string $key Relative storage key.
+	 * @return array{handle:\SplFileObject,size:positive-int}|null
 	 */
-	public static function stream_private_file(
-		string $rel_path,
-		string $mime_type,
-		string $download_filename = '',
-		bool $inline = false
-	): never {
-		Security::require_secure_transport();
-		$real = Security::resolve_contained_path( $rel_path, true );
-		if ( is_wp_error( $real ) ) {
-			Security::deny( 'media_unavailable', 404 );
+	public static function open_private_file( string $key ): ?array {
+		$path = Security::resolve_contained_path( $key );
+		if ( is_wp_error( $path ) || ! is_readable( $path ) ) {
+			return null;
 		}
 
+		$before = lstat( $path );
+		try {
+			$handle = new \SplFileObject( $path, 'rb' );
+			$stat   = $handle->fstat();
+		} catch ( \RuntimeException ) {
+			return null;
+		}
+
+		clearstatcache( true );
+		if ( false === $before || realpath( $path ) !== $path ||
+			0100000 !== ( $stat['mode'] & 0170000 ) || 1 !== $stat['nlink'] || 1 > $stat['size'] ||
+			$before['dev'] !== $stat['dev'] || $before['ino'] !== $stat['ino'] ) {
+			return null;
+		}
+		return array(
+			'handle' => $handle,
+			'size'   => $stat['size'],
+		);
+	}
+
+	/**
+	 * Stream only the verified bytes, without reopening the storage path.
+	 *
+	 * @param array  $file              Verified private file.
+	 * @param string $mime_type         Response type.
+	 * @param string $download_filename Client filename.
+	 * @param bool   $inline            Display inline.
+	 * @phpstan-param array{handle:\SplFileObject,size:positive-int} $file
+	 */
+	public static function stream_private_file(
+		array $file,
+		string $mime_type,
+		string $download_filename,
+		bool $inline
+	): never {
+		Security::require_secure_transport();
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
 
 		Security::send_private_nocache_headers();
-		$size = (int) filesize( $real );
-
+		$remaining = $file['size'];
 		header( 'Content-Type: ' . $mime_type );
-		header( 'Content-Length: ' . $size );
+		header( 'Content-Length: ' . $remaining );
 
-		$safe_name = sanitize_file_name( '' !== $download_filename ? $download_filename : basename( $real ) );
+		$safe_name = sanitize_file_name( $download_filename );
 		$disp      = $inline ? 'inline' : 'attachment';
 		header( sprintf( 'Content-Disposition: %s; filename="%s"', $disp, $safe_name ) );
 
-		$fh = fopen( $real, 'rb' );
-		if ( is_resource( $fh ) ) {
-			while ( ! feof( $fh ) ) {
-				$chunk = fread( $fh, 65536 );
-				if ( false === $chunk ) {
-					break;
-				}
-				echo $chunk; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Raw binary file payload streamed to the client; escaping would corrupt the download.
-				flush();
+		while ( $remaining > 0 ) {
+			$chunk = $file['handle']->fread( min( 65536, $remaining ) );
+			if ( false === $chunk || '' === $chunk ) {
+				break;
 			}
-			fclose( $fh );
+			$remaining -= strlen( $chunk );
+			echo $chunk; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Raw binary file payload streamed to the client; escaping would corrupt the download.
+			flush();
 		}
 		exit;
 	}

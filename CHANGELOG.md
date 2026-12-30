@@ -4,6 +4,9 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Show private invitation and delivery links only when issued. Copy the link before leaving the confirmation page. Invitation email continues as before.
+- Reject missing or linked private files before spending a download. Record when a transfer starts, since a client can disconnect before it finishes.
+
 - Require a session-specific form token for verification codes, selections, comments, approvals, downloads and sign-out. Rejected requests leave download allowances intact.
 - Limit each private session to the invitation or delivery link that opened it. A revoked link loses access on the next request. A delivery link opens only its own release.
 - Keep verification codes separate across devices. Resending or locking a code on one device leaves other devices able to finish verification.

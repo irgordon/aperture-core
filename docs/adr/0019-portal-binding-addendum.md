@@ -32,7 +32,7 @@ While verification is pending, the client may see the code prompt, verify, resen
 
 The registered WordPress eraser already revokes every token purpose by client ID. Its retained-record query supplied table names before the project IDs expected by the SQL placeholders. MariaDB consequently received a numeric table name. Count approvals and payments independently through the client's projects using fixed placeholders. Separate counts avoid multiplying rows for projects with multiple payments.
 
-Old session cookies and unbound delivery links cannot establish their original authority. Reject them. Reopen a valid invitation or use the owner's revoke and restore workflow to issue a new delivery. Review outstanding deliveries before deployment. The [Step 4 addendum](0019-client-csrf-addendum.md) governs submitted form tokens. Short-lived link transients remain in scope for Step 5.
+Old session cookies and unbound delivery links cannot establish their original authority. Reject them. Reopen a valid invitation or use the owner's revoke and restore workflow to issue a new delivery. Review outstanding deliveries before deployment. The [Step 4 addendum](0019-client-csrf-addendum.md) governs submitted form tokens. The [Step 5 addendum](0019-private-delivery-addendum.md) covers private link presentation, file containment and allowance claims.
 
 ## Local verification
 

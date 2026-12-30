@@ -8,7 +8,7 @@ from PIL import Image
 import numpy as np
 here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here))
-from lab import Site, execute, background, wait_ready
+from lab import MAIL_SINK, Site, execute, background, wait_ready
 parser=argparse.ArgumentParser(description="Disposable Studio installation and HTTP lifecycle regression")
 parser.add_argument('--wordpress',type=Path,required=True,help='Official WordPress 7.2 ZIP')
 parser.add_argument('--db-basedir',type=Path,help='Optional MariaDB basedir')
@@ -37,6 +37,51 @@ def submit(s,r,action,fields=None,files=None,follow=True,op=None):
     data.update(fields or {})
     headers = {'Origin':'null','Sec-Fetch-Site':'same-origin'} if not action.startswith('aperture_') else {'Origin':site.base}
     return s.post(f.get('action'),headers=headers,data=data,files=files,follow_redirects=follow,timeout=30)
+def issued_link(owner, response, project, kind):
+    page = soup(response)
+    links = page.xpath('//textarea[@id="client-link" and @readonly]/text()')
+    back = page.xpath('//a/@href')
+    cache = response.headers.get('cache-control','')
+    check(len(links)==1 and not response.history and 'location' not in response.headers
+          and 'private' in cache and 'no-store' in cache
+          and response.headers.get('referrer-policy')=='no-referrer' and back==[project],
+          'AUTH-22 private POST response and clean return for '+kind)
+    link = links[0]
+    token = httpx.URL(link).params['token'].split('.')[0]
+    later = owner.get(project)
+    check(later.status_code==200 and token not in later.text and token not in str(response.headers)
+          and token not in site.sql('SELECT option_value FROM wp_options')
+          and token not in site.sql('SELECT * FROM wp_aperture_audit')
+          and not (site.tmp/'link-write').exists(),
+          'AUTH-22 no bearer in storage, cache writes, audit or later views for '+kind)
+    return link
+
+def unavailable_media(path, request, label):
+    saved = path.with_suffix('.saved')
+    outside = site.tmp/'outside.jpg'
+    outside.write_bytes(b'outside-private-root')
+    count = 'SELECT download_count FROM wp_aperture_releases WHERE id=1'
+    initial = site.sql(count)
+    path.rename(saved)
+    try:
+        for mode in ('missing','directory','symlink'):
+            if mode=='directory':
+                path.mkdir()
+            if mode=='symlink':
+                path.rmdir()
+                path.symlink_to(outside)
+            response = request()
+            check(response.status_code==404 and outside.read_bytes() not in response.content
+                  and str(site.tmp) not in response.text and site.sql(count)==initial,
+                  label+' '+mode+' denied without disclosure or charge')
+    finally:
+        if not path.is_symlink() and path.is_dir():
+            path.rmdir()
+        else:
+            path.unlink(missing_ok=True)
+        saved.rename(path)
+        outside.unlink()
+
 def device():
     return httpx.Client(trust_env=False, follow_redirects=True, timeout=30)
 
@@ -195,6 +240,10 @@ def grant_matrix(invited, invite, link, proof_url):
             site.sql(f'UPDATE wp_aperture_{table} SET {column}={reset} WHERE id={target}')
         check(site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='0',
               'AUTH-20 negative requests preserve the download allowance')
+        for action,query in [('download_file',"SELECT derivative_rel_path FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1 ORDER BY id LIMIT 1"),
+                             ('download_zip','SELECT zip_rel_path FROM wp_aperture_releases WHERE id=1')]:
+            unavailable_media(site.tmp/'private'/site.sql(query),
+                              lambda:submit(download,downloads,action,follow=False),action)
         final = submit(download,downloads,'download_file',follow=False)
         check(final.status_code==200 and final.headers.get('Content-Type')=='image/jpeg'
               and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='1',
@@ -445,7 +494,9 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     deny(staff,detail,'assignment_denied',method='READ')
     deny(staff,'upload_assets','assignment_denied',project_id=2,asset_kind='proof',_wpnonce=proof_nonce)
     verify(snapshot,'AUTH-02 unassignment invalidates access even with a valid nonce')
-    submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore')
+    restored = submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
+    fresh = issued_link(owner,restored,detail+'&tab=release','restoration')
+    check(fresh!=old[1] and owner.get(fresh).status_code==200,'AUTH-22 restored grant opens a new landing')
     check(site.sql("SELECT COUNT(*),SUM(revoked_at IS NULL) FROM wp_aperture_releases WHERE project_id=1") == '2\t1',
           'AUTH-01 owner restores access with a fresh release and preserves revocation')
     submit(owner,owner.get(admin+'aperture-settings'),'aperture_save_settings',{'watermark_text':'UPDATED'})
@@ -482,7 +533,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         plugin=site.root/'wp-content/plugins/aperture-core'
         shutil.copytree(source,plugin)
         pw=secrets.token_hex(18)
-        def php(code,*options):return execute('php','-d','sendmail_path=/bin/true',*options,'-r',code,cwd=site.root)
+        def php(code,*options):return execute('php','-d',MAIL_SINK,*options,'-r',code,cwd=site.root)
         out=php("define('WP_INSTALLING',true);require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/upgrade.php';wp_install('Test','tester','tester@example.org',false,'','"+pw+"');")
         activation="require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/plugin.php';wp_set_current_user(1);$r=activate_plugin('aperture-core/aperture.php');echo is_wp_error($r)?$r->get_error_message():'ACTIVE';"
         if args.unsupported_php:
@@ -568,6 +619,18 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         site.sql("UPDATE wp_options SET option_value='1.0.0' WHERE option_name='aperture_core_schema_version'")
         mail=site.root/'wp-content/mu-plugins/lab-mail.php'
         mail.write_text("<?php add_filter('pre_wp_mail', function($return,$atts){file_put_contents("+repr(str(site.tmp/'mail.jsonl'))+",json_encode($atts).PHP_EOL,FILE_APPEND);return true;},10,2);")
+        # Observe writes even when a transient is deleted before the next request.
+        cache = site.root/'wp-includes/cache.php'
+        code = cache.read_text()
+        probe = """
+    if ( preg_match( '/ap_(inv|dl)_link_|[?&]token=[a-f0-9]{64}/', $key . ( is_string( $data ) ? $data : '' ) ) ) {
+        touch( %s );
+    }
+""" % repr(str(site.tmp/'link-write'))
+        code, hooks = re.subn(r'function wp_cache_(?:add|set|replace)\([^)]*\)\s*\{',lambda m:m[0]+probe,code)
+        if hooks != 3:
+            raise RuntimeError('WordPress cache probe unavailable')
+        cache.write_text(code)
         # high-frequency synthetic image (not a real client photograph)
         fixture=site.tmp/'fixture.jpg'
         Image.fromarray(np.random.default_rng(420).integers(0,256,(2000,3000,3),dtype=np.uint8)).save(fixture,quality=94)
@@ -703,6 +766,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(site.sql('SELECT status FROM wp_aperture_projects')=='proofing','Publish invitation')
             body=json.loads((site.tmp/'mail.jsonl').read_text().splitlines()[-1])['message']
             invite=re.search(r'http[^\s]+',body).group(0)
+            check(issued_link(owner,r,pr+'&tab=proofs','invitation')==invite,'AUTH-22 mail matches the displayed invitation')
             client=httpx.Client(trust_env=False,follow_redirects=True)
             r=client.get(invite)
             check(not client.cookies.get('aperture_session'),'GET invitation creates no session')
@@ -714,6 +778,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(bool(client.cookies.get('aperture_session')),'Client exchanges invitation for session')
             proof=(soup(r).xpath('//img[contains(@src,"aperture_action=proof")]') or [None])[0]
             check(proof is not None,'Client sees proof')
+            unavailable_media(site.tmp/'private'/path,lambda:client.get(proof.get('src')),'Proof')
             check(client.get(proof.get('src')).headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
             anon=httpx.Client(trust_env=False,follow_redirects=True)
             check(not anon.get(proof.get('src')).headers.get('Content-Type','').startswith('image/'),'Anonymous proof denied')
@@ -741,9 +806,37 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             old = []
             matrix = admin_matrix(site, php, owner, admin, post_url, fixture, pw, old)
             next(matrix)
+            root = site.tmp/'private'
+            escape = site.tmp/'outside'
+            escape.mkdir()
+            final_path = root/site.sql("SELECT derivative_rel_path FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1")
+            saved = final_path.with_suffix('.saved')
+            final_path.rename(saved)
+            try:
+                final_path.symlink_to(fixture)
+                submit(owner,r,'aperture_release_project',follow=False)
+                check(site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0',
+                      'ZIP builder refuses a linked source before release')
+            finally:
+                final_path.unlink(missing_ok=True)
+                saved.rename(final_path)
+            archives = root/'archives'
+            archives.symlink_to(escape,target_is_directory=True)
+            try:
+                submit(owner,r,'aperture_release_project',follow=False)
+                check(not list(escape.iterdir()) and site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0',
+                      'Linked archive parent denied before directory creation')
+            finally:
+                archives.unlink()
+            invalid = r"""require 'wp-load.php';
+foreach (array('../p/file.jpg','/p/file.jpg','p//file.jpg','p/./file.jpg','p\\file.jpg',"p/\0.jpg") as $key) {
+    if (!is_wp_error(\ApertureCore\Security::resolve_contained_path($key,false))) exit('accepted');
+}
+echo 'denied';"""
+            check(php(invalid)=='denied','Invalid private write keys denied')
             r=submit(owner,r,'aperture_release_project',follow=False)
             check(site.sql('SELECT status FROM wp_aperture_projects')=='released','Gallery released')
-            grant=php("require 'wp-load.php';echo get_transient('ap_dl_link_1_1');")
+            grant=issued_link(owner,r,pr+'&tab=release','delivery')
             check(bool(grant),'Download link produced')
             grant_id = grant_matrix(client,invite,grant,proof.get('src'))
             client.close()
@@ -754,6 +847,10 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             download=submit(client,r,'download_zip')
             check(download.headers.get('Content-Type')=='application/zip','Authenticated ZIP delivery')
             with ZipFile(io.BytesIO(download.content)) as z:check(z.namelist()==['final.jpg'] and z.testzip() is None,'ZIP contains exactly the approved final')
+            check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE action_key='portal.download' AND outcome='commit' ORDER BY id").splitlines()
+                  == ['file_transfer_started','zip_transfer_started']
+                  and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='2',
+                  'Only started file and ZIP transfers charge an allowance and record a start')
             r=owner.get(pr+'&tab=release')
             r=submit(owner,r,'aperture_manage_release',op='revoke')
             check(bool(site.sql('SELECT revoked_at FROM wp_aperture_releases')),'Revoke release')

@@ -61,3 +61,4 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0019](../adr/0019-studio-authorization.md) | Studio request checks, owner and staff permissions, release restoration and verification |
 | [0019 addendum](../adr/0019-portal-binding-addendum.md) | Client sessions, release access, device verification and privacy erasure |
 | [0019 Step 4](../adr/0019-client-csrf-addendum.md) | Session-specific form tokens, origin validation and allowance protection |
+| [0019 Step 5](../adr/0019-private-delivery-addendum.md) | Private link presentation, file identity and download allowances |
