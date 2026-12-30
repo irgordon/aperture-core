@@ -306,3 +306,86 @@
 		syncPriceRow();
 	}
 } )();
+
+( function () {
+	'use strict';
+
+	const viewer = document.querySelector( '.ap-viewer' );
+	const links = Array.from( document.querySelectorAll( 'a.ap-preview' ) );
+	if ( ! viewer || ! links.length || typeof viewer.showModal !== 'function' ) {
+		return;
+	}
+
+	const stage = viewer.querySelector( '.ap-viewer-stage' );
+	const error = stage.querySelector( 'p' );
+	const title = viewer.querySelector( '#ap-viewer-title' );
+	const comment = viewer.querySelector( '.ap-viewer-caption p' );
+	let current = -1;
+
+	// Move the existing image so opening it does not request the private file again.
+	function restore() {
+		const image = stage.querySelector( 'img' );
+		if ( image ) {
+			image.hidden = false;
+			links[ current ].appendChild( image );
+			links[ current ].style.removeProperty( 'aspect-ratio' );
+		}
+	}
+
+	function show( index ) {
+		restore();
+		current = ( index + links.length ) % links.length;
+		const link = links[ current ];
+		const image = link.querySelector( 'img' );
+		const width = image.getAttribute( 'width' );
+		const height = image.getAttribute( 'height' );
+		link.style.aspectRatio = width + ' / ' + height;
+		error.hidden = true;
+		stage.appendChild( image );
+		if ( image.complete && ! image.naturalWidth ) {
+			image.hidden = true;
+			error.hidden = false;
+		}
+		title.href = link.href;
+		title.textContent = image.alt;
+		viewer.querySelector( '.ap-viewer-size' ).textContent = width + ' × ' + height;
+		viewer.querySelector( '.ap-viewer-position' ).textContent = ( current + 1 ) + ' / ' + links.length;
+		comment.textContent = link.dataset.comment;
+		comment.hidden = ! comment.textContent;
+	}
+
+	stage.addEventListener( 'error', function ( event ) {
+		event.target.hidden = true;
+		error.hidden = false;
+	}, true );
+
+	links.forEach( function ( link, index ) {
+		link.setAttribute( 'aria-haspopup', 'dialog' );
+		link.addEventListener( 'click', function ( event ) {
+			if ( event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ) {
+				return;
+			}
+			event.preventDefault();
+			viewer.hidden = false;
+			viewer.showModal();
+			show( index );
+		} );
+	} );
+
+	viewer.querySelectorAll( '[data-step]' ).forEach( function ( button ) {
+		button.hidden = links.length === 1;
+		button.addEventListener( 'click', function () {
+			show( current + Number( button.dataset.step ) );
+		} );
+	} );
+	viewer.addEventListener( 'keydown', function ( event ) {
+		if ( event.key === 'ArrowLeft' || event.key === 'ArrowRight' ) {
+			event.preventDefault();
+			show( current + ( event.key === 'ArrowLeft' ? -1 : 1 ) );
+		}
+	} );
+	viewer.querySelector( '.ap-viewer-close' ).addEventListener( 'click', function () {
+		viewer.close();
+	} );
+	viewer.addEventListener( 'close', restore );
+} )();

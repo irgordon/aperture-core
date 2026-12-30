@@ -260,3 +260,208 @@
 .aperture-picker-item.is-selected .aperture-picker-check {
 	visibility: visible;
 }
+
+/* Project photographs */
+.ap-proof-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+	align-items: start;
+	gap: 18px;
+	margin: 16px 0 22px;
+}
+
+.ap-proof-card,
+.ap-proof-empty {
+	background: #fff;
+	border: 1px solid #dcdcde;
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.ap-preview {
+	display: block;
+	background: #f0f0f1;
+	color: #1d2327;
+	cursor: zoom-in;
+}
+
+.ap-preview:focus-visible {
+	outline: 3px solid var(--wp-admin-theme-color, #2271b1);
+	outline-offset: -3px;
+	position: relative;
+	z-index: 1;
+}
+
+.ap-preview img {
+	display: block;
+	width: 100%;
+	height: auto;
+	object-fit: contain;
+}
+
+.ap-proof-info,
+.ap-proof-empty {
+	padding: 14px;
+	overflow-wrap: anywhere;
+}
+
+.ap-proof-info strong {
+	display: block;
+	margin-bottom: 4px;
+	font-size: 14px;
+}
+
+.ap-proof-info > span {
+	color: #50575e;
+	font-variant-numeric: tabular-nums;
+}
+
+.ap-proof-info p {
+	margin: 10px 0 0;
+	border-top: 1px solid #eee;
+	padding-top: 8px;
+	white-space: pre-wrap;
+}
+
+.ap-proof-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+	margin-top: 10px;
+}
+
+.ap-proof-badges span {
+	padding: 3px 8px;
+	background: #f0f0f1;
+	border-radius: 3px;
+	font-size: 12px;
+}
+
+.ap-proof-badges .ap-selected {
+	background: #edfaef;
+	color: #14582e;
+	font-weight: 600;
+}
+
+.ap-matches {
+	table-layout: fixed;
+}
+
+.ap-matches td {
+	overflow-wrap: anywhere;
+	vertical-align: middle;
+}
+
+.ap-matches .ap-preview {
+	max-width: 320px;
+	margin-bottom: 6px;
+}
+
+.ap-matches input[type="file"] {
+	max-width: 100%;
+	margin-bottom: 6px;
+}
+
+@media (max-width: 782px) {
+	.ap-matches tr {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.ap-matches tr > :last-child {
+		grid-column: 1 / -1;
+	}
+
+	.ap-matches th:last-child {
+		display: none;
+	}
+}
+
+/* The native dialog handles focus containment and Escape. */
+.ap-viewer {
+	background: #141619;
+	color: #f6f7f7;
+	width: min(94vw, 1440px);
+	height: 92vh;
+	height: 92dvh;
+	padding: 0;
+	border: 0;
+	border-radius: 8px;
+}
+
+.ap-viewer[open] {
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.ap-viewer::backdrop {
+	background: rgba(0, 0, 0, .82);
+}
+
+.ap-viewer-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 16px;
+}
+
+.ap-viewer-position {
+	margin-inline-end: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.ap-viewer button {
+	min-width: 40px;
+	min-height: 40px;
+	border: 1px solid #636970;
+	color: inherit;
+	background: transparent;
+	border-radius: 4px;
+	cursor: pointer;
+	padding: 0 12px;
+}
+
+.ap-viewer button:hover {
+	background: #33383e;
+}
+
+.ap-viewer :focus-visible {
+	outline: 2px solid #72aee6;
+	outline-offset: 2px;
+}
+
+.ap-viewer-stage {
+	display: grid;
+	place-items: center;
+	background: #08090a;
+	min-height: 0;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.ap-viewer-stage img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+.ap-viewer-caption {
+	padding: 16px;
+	max-height: 20vh;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+
+.ap-viewer-caption a {
+	color: #fff;
+	font-weight: 600;
+}
+
+.ap-viewer-size {
+	color: #c3c4c7;
+	margin-inline-start: 10px;
+}
+
+.ap-viewer-caption p {
+	margin: 8px 0 0;
+	white-space: pre-wrap;
+}

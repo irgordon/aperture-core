@@ -34,6 +34,9 @@ final class Admin {
 		add_action( 'admin_enqueue_scripts', array( self::class, 'enqueue_admin_assets' ) );
 		add_action( 'admin_notices', array( self::class, 'render_handoff_notice' ) );
 
+		add_action( 'admin_post_aperture_admin_preview', array( self::class, 'admin_preview' ) );
+		add_action( 'admin_post_nopriv_aperture_admin_preview', array( self::class, 'admin_preview' ) );
+
 		$actions = array(
 			'aperture_claim_owner'         => array( self::class, 'handle_claim_owner' ),
 			'aperture_onboarding_owner'    => array( self::class, 'handle_onboarding_owner' ),
@@ -56,6 +59,112 @@ final class Admin {
 			add_action( 'admin_post_' . $hook, $callback );
 			add_action( 'admin_post_nopriv_' . $hook, array( self::class, 'deny_anonymous_action' ) );
 		}
+	}
+
+	/** Read current-round derivatives with the same authorization as project detail. */
+	public static function admin_preview(): never {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		Security::require_secure_transport();
+		if ( ! is_user_logged_in() ) {
+			Security::deny( 'authentication' );
+		}
+		$method = Security::request_method();
+		if ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
+			// The shared denial defaults to POST for admin mutations.
+			header_register_callback(
+				static function (): void {
+					header( 'Allow: GET, HEAD' );
+				}
+			);
+			Security::deny( 'invalid_method', 405 );
+		}
+
+		$project_id = filter_input( INPUT_GET, 'project_id', FILTER_VALIDATE_INT );
+		$asset_id   = filter_input( INPUT_GET, 'asset_id', FILTER_VALIDATE_INT );
+		if ( ! is_int( $project_id ) || $project_id < 1 || ! is_int( $asset_id ) || $asset_id < 1 ) {
+			Security::deny( 'asset_scope_denied', 404 );
+		}
+		$project  = self::require_project( $project_id );
+		$revision = filter_var( $project->proofing_revision ?? null, FILTER_VALIDATE_INT );
+		if ( ! is_int( $revision ) || $revision < 1 ) {
+			Security::deny( 'asset_scope_denied', 404 );
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read authoritative current-round metadata before opening a private file.
+		$asset = $wpdb->get_row(
+			$wpdb->prepare(
+				'SELECT asset_kind, derivative_rel_path, mime_type FROM %i WHERE id = %d AND project_id = %d AND proofing_revision = %d',
+				Schema::table( 'assets' ),
+				$asset_id,
+				$project_id,
+				$revision
+			)
+		);
+
+		if ( ! is_object( $asset ) ) {
+			Security::deny( 'asset_scope_denied', 404 );
+		}
+		$category = match ( $asset->asset_kind ?? null ) {
+			'proof' => 'proofs',
+			'final' => 'finals',
+			default => null,
+		};
+		$key  = $asset->derivative_rel_path ?? null;
+		$mime = $asset->mime_type ?? null;
+		if ( null === $category || ! is_string( $key ) || ! in_array( $mime, array( 'image/jpeg', 'image/png', 'image/tiff' ), true ) ) {
+			Security::deny( 'asset_scope_denied', 404 );
+		}
+		$file = Media::open_private_file( $project_id, $category, $key );
+		if ( null === $file ) {
+			Security::deny( 'storage_containment_denied', 404 );
+		}
+		if ( 'HEAD' === $method ) {
+			Security::send_private_nocache_headers();
+			header( 'Content-Type: ' . $mime );
+			header( 'Content-Length: ' . $file['size'] );
+			header( 'Content-Disposition: inline; filename="preview"' );
+			exit;
+		}
+		Media::stream_private_file( $file, $mime, 'preview', true );
+	}
+
+	/**
+	 * Link directly to the protected image when the lightbox is unavailable.
+	 *
+	 * @param int   $project_id Authorized project.
+	 * @param mixed $asset      Asset from the current project and round.
+	 * @param mixed $selection  Client feedback on the corresponding proof.
+	 */
+	private static function preview_link( int $project_id, $asset, $selection ): void {
+		if ( ! is_object( $asset ) ) {
+			return;
+		}
+		$id     = filter_var( $asset->id ?? null, FILTER_VALIDATE_INT );
+		$width  = filter_var( $asset->width ?? null, FILTER_VALIDATE_INT );
+		$height = filter_var( $asset->height ?? null, FILTER_VALIDATE_INT );
+		$label  = $asset->display_label ?? null;
+		if ( ! is_int( $id ) || $id < 1 || ! is_int( $width ) || $width < 1 || ! is_int( $height ) || $height < 1 || ! is_string( $label ) ) {
+			return;
+		}
+		$comment = is_object( $selection ) ? ( $selection->client_comment ?? '' ) : '';
+		$url     = add_query_arg(
+			array(
+				'action'     => 'aperture_admin_preview',
+				'project_id' => $project_id,
+				'asset_id'   => $id,
+			),
+			admin_url( 'admin-post.php' )
+		);
+		?>
+		<a class="ap-preview" href="<?php echo esc_url( $url ); ?>" data-comment="<?php echo esc_attr( is_string( $comment ) ? $comment : '' ); ?>">
+			<img loading="lazy" decoding="async" width="<?php echo (int) $width; ?>" height="<?php echo (int) $height; ?>" src="<?php echo esc_url( $url ); ?>" alt="<?php echo esc_attr( $label ); ?>">
+		</a>
+		<?php
 	}
 
 	/** Audit requests WordPress would otherwise reject before Studio runs. */
@@ -1234,6 +1343,25 @@ final class Admin {
 				<?php endforeach; ?>
 			</h2>
 
+			<?php if ( in_array( $tab, array( 'proofs', 'finals' ), true ) ) : ?>
+				<dialog class="ap-viewer" aria-labelledby="ap-viewer-title" hidden>
+					<div class="ap-viewer-bar">
+						<span class="ap-viewer-position"></span>
+						<button type="button" data-step="-1" aria-label="<?php esc_attr_e( 'Previous photograph', 'aperture-core' ); ?>">&#8592;</button>
+						<button type="button" data-step="1" aria-label="<?php esc_attr_e( 'Next photograph', 'aperture-core' ); ?>">&#8594;</button>
+						<button type="button" class="ap-viewer-close" autofocus><?php esc_html_e( 'Close', 'aperture-core' ); ?></button>
+					</div>
+					<div class="ap-viewer-stage">
+						<p hidden><?php esc_html_e( 'Preview unavailable. Check your access or open the image directly.', 'aperture-core' ); ?></p>
+					</div>
+					<div class="ap-viewer-caption" aria-live="polite">
+						<a id="ap-viewer-title"></a>
+						<span class="ap-viewer-size"></span>
+						<p></p>
+					</div>
+				</dialog>
+			<?php endif; ?>
+
 			<?php if ( 'proofs' === $tab ) : ?>
 			<!-- STEP 1: PROOFS & INVITATION -->
 			<div style="background:#fff;border:1px solid #ccd0d4;padding:16px;margin-bottom:20px;">
@@ -1256,25 +1384,36 @@ final class Admin {
 				<p><strong><?php /* translators: %d: proofing round number. */ printf( esc_html__( 'Uploaded Proofs in Round %d:', 'aperture-core' ), (int) $rev ); ?></strong> <?php echo count( $proofs ); ?></p>
 
 				<?php if ( array() !== $proofs ) : ?>
-					<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin:14px 0;">
+					<div class="ap-proof-grid">
 						<?php foreach ( $proofs as $proof ) : ?>
 							<?php
 							$proof_id  = (int) $proof->id;
 							$proof_sel = $sel_map[ $proof_id ] ?? null;
 							$is_sel    = $proof_sel && 1 === (int) $proof_sel->is_selected;
+							$comment   = is_object( $proof_sel ) ? ( $proof_sel->client_comment ?? '' ) : '';
 							$has_final = isset( $finals_by_parent[ $proof_id ] );
 							?>
-							<div style="border:1px solid #dcdcde;padding:10px;background:#f6f7f7;">
-								<strong><?php echo esc_html( (string) $proof->display_label ); ?></strong><br>
-								<span><?php /* translators: %d: proof asset ID. */ printf( esc_html__( 'Proof #%d', 'aperture-core' ), (int) $proof_id ); ?> · <?php echo (int) $proof->width; ?>×<?php echo (int) $proof->height; ?> · <?php echo esc_html( number_format_i18n( (int) round( ( (int) $proof->byte_size ) / 1024 ) ) ); ?> KB</span><br>
-								<span><?php echo $is_sel ? '<strong>' . esc_html__( 'Selected by client', 'aperture-core' ) . '</strong>' : esc_html__( 'Not selected', 'aperture-core' ); ?></span><br>
-								<span><?php echo $has_final ? esc_html__( 'Final matched', 'aperture-core' ) : esc_html__( 'No final matched', 'aperture-core' ); ?></span>
-								<?php if ( $proof_sel && is_string( $proof_sel->client_comment ) && '' !== $proof_sel->client_comment ) : ?>
-									<p style="margin:8px 0 0;"><em><?php esc_html_e( 'Client comment:', 'aperture-core' ); ?></em> <?php echo esc_html( (string) $proof_sel->client_comment ); ?></p>
-								<?php endif; ?>
-							</div>
+							<article class="ap-proof-card">
+								<?php self::preview_link( $project_id, $proof, $proof_sel ); ?>
+								<div class="ap-proof-info">
+									<strong><?php echo esc_html( (string) $proof->display_label ); ?></strong>
+									<span><?php /* translators: %d: proof asset ID. */ printf( esc_html__( 'Proof #%d', 'aperture-core' ), (int) $proof_id ); ?> · <?php echo (int) $proof->width; ?>×<?php echo (int) $proof->height; ?> · <?php echo esc_html( number_format_i18n( (int) round( ( (int) $proof->byte_size ) / 1024 ) ) ); ?> KB</span>
+									<div class="ap-proof-badges">
+										<span class="<?php echo $is_sel ? 'ap-selected' : ''; ?>"><?php echo $is_sel ? esc_html__( 'Selected by client', 'aperture-core' ) : esc_html__( 'Not selected', 'aperture-core' ); ?></span>
+										<span><?php echo $has_final ? esc_html__( 'Final matched', 'aperture-core' ) : esc_html__( 'No final matched', 'aperture-core' ); ?></span>
+										<?php if ( is_string( $comment ) && '' !== $comment ) : ?>
+											<span><?php esc_html_e( '1 comment', 'aperture-core' ); ?></span>
+										<?php endif; ?>
+									</div>
+									<?php if ( is_string( $comment ) && '' !== $comment ) : ?>
+										<p><?php echo esc_html( $comment ); ?></p>
+									<?php endif; ?>
+								</div>
+							</article>
 						<?php endforeach; ?>
 					</div>
+				<?php else : ?>
+					<p class="ap-proof-empty"><?php esc_html_e( 'Upload proofs to see the photographs for this round.', 'aperture-core' ); ?></p>
 				<?php endif; ?>
 
 				<?php if ( $is_owner && 'archived' !== (string) $project->status && ! $approval ) : ?>
@@ -1371,24 +1510,38 @@ final class Admin {
 				<?php if ( ! $approval ) : ?>
 					<p><?php esc_html_e( 'Finals are matched to approved selections after the client confirms approval.', 'aperture-core' ); ?></p>
 				<?php else : ?>
-					<table class="widefat striped">
+					<table class="widefat striped ap-matches">
 						<thead><tr><th><?php esc_html_e( 'Approved Proof', 'aperture-core' ); ?></th><th><?php esc_html_e( 'Matched Final', 'aperture-core' ); ?></th><th><?php esc_html_e( 'Upload Final', 'aperture-core' ); ?></th></tr></thead>
 						<tbody>
 							<?php foreach ( $approved_ids as $aid ) : ?>
 								<?php
-								$aid_int     = (int) $aid;
-								$proof_label = sprintf( /* translators: %d: proof asset ID. */ __( 'Proof #%d', 'aperture-core' ), $aid_int );
-								foreach ( $proofs as $proof ) {
-									if ( (int) $proof->id === $aid_int ) {
-										$proof_label = (string) $proof->display_label;
-										break;
-									}
-								}
+								$aid_int = (int) $aid;
 								$matched = $finals_by_parent[ $aid_int ] ?? null;
+								$notes   = $sel_map[ $aid_int ] ?? null;
 								?>
 								<tr>
-									<td><?php echo esc_html( $proof_label ); ?> (#<?php echo (int) $aid_int; ?>)</td>
-									<td><?php echo $matched ? esc_html( (string) $matched->display_label ) : '<em>' . esc_html__( 'Missing', 'aperture-core' ) . '</em>'; ?></td>
+									<td>
+										<?php
+										foreach ( $proofs as $proof ) {
+											if ( (int) $proof->id === $aid_int ) {
+												self::preview_link( $project_id, $proof, $notes );
+												echo esc_html( (string) $proof->display_label );
+												break;
+											}
+										}
+										?>
+										(#<?php echo (int) $aid_int; ?>)
+									</td>
+									<td>
+										<?php
+										if ( $matched ) {
+											self::preview_link( $project_id, $matched, $notes );
+											echo esc_html( (string) $matched->display_label );
+										} else {
+											esc_html_e( 'Missing', 'aperture-core' );
+										}
+										?>
+									</td>
 									<td>
 										<?php if ( 'archived' !== (string) $project->status ) : ?>
 											<form method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">

@@ -190,7 +190,7 @@ def csrf_matrix(session, page, actions, other=None):
 def stored_value(table, row_id, column, value):
     """Change only synthetic fixture metadata. Never reset allowances or audit rows."""
     target = f"wp_aperture_{table}"
-    original = site.sql(f"SELECT HEX({column}) FROM {target} WHERE id={row_id}")
+    original = site.sql(f"SELECT HEX(CAST({column} AS BINARY)) FROM {target} WHERE id={row_id}")
     try:
         site.sql(f"UPDATE {target} SET {column}=UNHEX('{value.encode().hex()}') WHERE id={row_id}")
         yield
@@ -594,9 +594,63 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
             submit(staff,response,'aperture_upload_assets',files={'assets[]':('staff.jpg',fh,'image/jpeg')})
         check(int(site.sql(f"SELECT COUNT(*) FROM wp_aperture_assets WHERE project_id={pid} AND asset_kind='"+kind+"'")) == count+1,
               'AUTH-02 assigned staff uploads '+kind)
+    # Read the actual preview URLs from the photographer's project screens.
+    snapshot = start()
+    grid = soup(page).xpath('//article//a[@class="ap-preview"]')
+    pair = soup(final_page).xpath('//table//a[@class="ap-preview"]')
+    check(len(pair) == 2 and pair[0].get('href') in {a.get('href') for a in grid},
+          'Preview grid and matched pair share the approved proof')
+    urls = []
+    for kind, link in zip(('proof','final'), pair):
+        url = link.get('href')
+        urls.append(url)
+        params = httpx.URL(url).params
+        asset_id = int(params['asset_id'])
+        image = link.xpath('./img')[0]
+        check(set(params)=={'action','project_id','asset_id'} and params['action']=='aperture_admin_preview'
+              and params['project_id']=='1' and image.get('src')==url
+              and image.get('loading')=='lazy' and image.get('decoding')=='async'
+              and all(int(image.get(k))>0 for k in ('width','height')), 'Private dimensioned '+kind+' preview')
+        key = site.sql(f"SELECT derivative_rel_path FROM wp_aperture_assets WHERE id={asset_id} AND project_id=1 AND asset_kind='{kind}'")
+        expected = (site.tmp/'private'/key).read_bytes()
+        for role, session in [('owner',owner),('assigned staff',staff)]:
+            response = session.get(url)
+            check(response.status_code==200 and response.headers['content-type']=='image/jpeg'
+                  and response.content==expected, 'AUTH-01/02 '+role+' sees exact '+kind+' derivative')
+            private_headers(response,role+' '+kind+' preview')
+        head = staff.head(url)
+        check(head.status_code==200 and not head.content and int(head.headers['content-length'])==len(expected)
+              and head.headers['content-type']=='image/jpeg', 'HEAD checks '+kind+' without streaming')
+        private_headers(head,kind+' preview HEAD')
+        with device() as guest:
+            for role, session, reason in [('guest',guest,'authentication'),('other administrator',other,'assignment_denied'),
+                                          ('subscriber',sessions['reader'],'assignment_denied')]:
+                denial(session.get(url,follow_redirects=False), role+' cannot preview '+kind, reason)
+                reasons.append(reason)
+        wrong = url.replace('project_id=1','project_id=2')
+        denial(owner.get(wrong),'AUTH-04 mismatched project and '+kind,'asset_scope_denied',404)
+        reasons.append('asset_scope_denied')
+        for field, value, reason in [
+            ('derivative_rel_path',site.sql(f'SELECT original_rel_path FROM wp_aperture_assets WHERE id={asset_id}'),'storage_containment_denied'),
+            ('derivative_rel_path',site.sql("SELECT derivative_rel_path FROM wp_aperture_assets WHERE project_id=2 AND asset_kind='proof' LIMIT 1"),'storage_containment_denied'),
+            ('asset_kind','final' if kind=='proof' else 'proof','storage_containment_denied'),
+            ('proofing_revision','9999','asset_scope_denied')]:
+            with stored_value('assets',asset_id,field,value):
+                denial(owner.get(url),'AUTH-05/18 '+kind+' rejects '+field+' mismatch',reason,404)
+                reasons.append(reason)
+    invalid = owner.post(urls[0],follow_redirects=False)
+    denial(invalid,'AUTH-15 preview refuses POST','invalid_method',405)
+    reasons.append('invalid_method')
+    check(invalid.headers.get('allow')=='GET, HEAD','Preview advertises read methods only')
+    verify(snapshot,'Admin previews')
     submit(owner,owner.get(detail),'aperture_update_assignment',{'assigned_staff_id':'0'})
     submit(owner,owner.get(second),'aperture_update_assignment',{'assigned_staff_id':'0'})
     snapshot = start()
+    for kind, url in zip(('proof','final'),urls):
+        check(deny(staff,url,'assignment_denied',method='READ') == b'Request denied.',
+              'AUTH-02 removing assignment denies cached '+kind+' URL')
+    check(staff.head(urls[0]).status_code==403,'Unassignment blocks preview HEAD')
+    reasons.append('assignment_denied')
     deny(staff,detail,'assignment_denied',method='READ')
     deny(staff,'upload_assets','assignment_denied',project_id=2,asset_kind='proof',_wpnonce=proof_nonce)
     verify(snapshot,'AUTH-02 unassignment invalidates access even with a valid nonce')
@@ -798,7 +852,8 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             denied = "SELECT COUNT(*) FROM wp_aperture_audit WHERE outcome='deny'"
             before = int(site.sql(denied))
             with httpx.Client(trust_env=False, headers={'X-Forwarded-Proto':'https'}) as probe:
-                for verb, url in [('GET', portal), ('GET', portal+'&token=private-test'),
+                for verb, url in [('GET', post_url+'?action=aperture_admin_preview&project_id=1&asset_id=1'),
+                                  ('GET', portal), ('GET', portal+'&token=private-test'),
                                   ('GET', portal+'&aperture_action=proof'),
                                   ('POST', site.base+'/?aperture=download&aperture_action=download_zip')]:
                     response = probe.request(verb, url)
@@ -807,8 +862,8 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                           and 'no-store' in response.headers['cache-control']
                           and response.headers['referrer-policy'] == 'no-referrer',
                           'HTTP blocked before private response or cookie '+verb+' '+url.split('?')[1].split('=')[-1])
-                check(int(site.sql(denied)) == before+4, 'Each HTTP refusal persists a denial')
-                check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE outcome='deny' ORDER BY id DESC LIMIT 4").splitlines()==['transport']*4,
+                check(int(site.sql(denied)) == before+5, 'Each HTTP refusal persists a denial')
+                check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE outcome='deny' ORDER BY id DESC LIMIT 5").splitlines()==['transport']*5,
                       'AUTH-16 portal, bearer, proof and ZIP HTTP transport denials')
                 config = site.tmp/'transfer.php'
                 config.write_text("<?php define('APERTURE_CORE_ALLOW_LOOPBACK_HTTP', true);")
