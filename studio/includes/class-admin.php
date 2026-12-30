@@ -1248,9 +1248,15 @@ final class Admin {
 			Security::deny( 'project_scope_denied' );
 		}
 
-		$active_release = ( $latest_release && null === $latest_release->revoked_at && strtotime( (string) $latest_release->expires_at ) > time() )
-			? $latest_release
-			: null;
+		$release_status = Security::release_status( is_object( $latest_release ) ? $latest_release : null );
+		$release_label  = match ( $release_status ) {
+			'active' => __( 'Active', 'aperture-core' ),
+			'exhausted' => __( 'Exhausted', 'aperture-core' ),
+			'expired' => __( 'Expired', 'aperture-core' ),
+			'revoked' => __( 'Revoked', 'aperture-core' ),
+			default => __( 'Not released', 'aperture-core' ),
+		};
+		$can_revoke = in_array( $release_status, array( 'active', 'exhausted' ), true );
 
 		// Stage tabs are server-rendered and switched by a query argument
 		// validated against this strict allowlist; the validated value is the
@@ -1278,7 +1284,7 @@ final class Admin {
 			'selections' => $approval ? __( 'Approved', 'aperture-core' ) : (string) $selected_count,
 			'finals'     => $approval ? $matched_count . '/' . count( $approved_ids ) : '0/0',
 			'payments'   => ! $financial['payment_required'] ? __( 'No payment required', 'aperture-core' ) : ( $financial['satisfied'] ? __( 'Paid', 'aperture-core' ) : __( 'Balance due', 'aperture-core' ) ),
-			'release'    => $active_release ? __( 'Active', 'aperture-core' ) : ( $latest_release && null !== $latest_release->revoked_at ? __( 'Revoked', 'aperture-core' ) : __( 'None', 'aperture-core' ) ),
+			'release'    => $release_label,
 		);
 		$tab_labels  = array(
 			'proofs'     => __( 'Proofs & Invite', 'aperture-core' ),
@@ -1323,19 +1329,9 @@ final class Admin {
 				<?php endif; ?>
 				<span aria-hidden="true">·</span>
 				<span><strong><?php esc_html_e( 'Release:', 'aperture-core' ); ?></strong>
-					<?php if ( $active_release ) : ?>
-						<?php
-						printf(
-							/* translators: 1: downloads used, 2: download limit. */
-							esc_html__( 'Active (%1$d/%2$d downloads)', 'aperture-core' ),
-							(int) $active_release->download_count,
-							(int) $active_release->max_downloads
-						);
-						?>
-					<?php elseif ( $latest_release && null !== $latest_release->revoked_at ) : ?>
-						<?php esc_html_e( 'Revoked', 'aperture-core' ); ?>
-					<?php else : ?>
-						<?php esc_html_e( 'None', 'aperture-core' ); ?>
+					<?php echo esc_html( $release_label ); ?>
+					<?php if ( $latest_release ) : ?>
+						<?php /* translators: 1: downloads used, 2: download limit. */ printf( esc_html__( '(%1$d/%2$d downloads)', 'aperture-core' ), (int) $latest_release->download_count, (int) $latest_release->max_downloads ); ?>
 					<?php endif; ?>
 				</span>
 
@@ -1362,7 +1358,7 @@ final class Admin {
 				<?php endforeach; ?>
 			</h2>
 
-			<?php if ( in_array( $tab, array( 'proofs', 'finals' ), true ) ) : ?>
+			<?php if ( in_array( $tab, array( 'proofs', 'finals', 'release' ), true ) ) : ?>
 				<dialog class="ap-viewer" aria-labelledby="ap-viewer-title" hidden>
 					<div class="ap-viewer-bar">
 						<span class="ap-viewer-position"></span>
@@ -1723,15 +1719,59 @@ final class Admin {
 			<div style="background:#fff;border:1px solid #ccd0d4;padding:16px;margin-bottom:20px;">
 				<h2><?php esc_html_e( 'Release & Delivery', 'aperture-core' ); ?></h2>
 
+				<?php
+				$plan = null;
+				if ( $can_deliver && ! $can_revoke && ( 'revoked' !== $release_status || $is_owner ) && is_object( $approval ) && 0 === $missing_finals ) {
+					$plan = self::release_plan( $project_id, $rev, $approval, false );
+					if ( null === $plan ) {
+						$release_blockers[] = __( 'A matched final is unavailable. Review Match Finals before releasing.', 'aperture-core' );
+					} elseif ( $plan['total'] > $plan['limit'] ) {
+						$release_blockers[] = __( 'These files exceed the ZIP input limit. Use smaller exports or review the limit in Studio settings.', 'aperture-core' );
+					}
+				}
+				?>
+				<?php if ( $plan ) : ?>
+					<h3><?php esc_html_e( 'Delivery preview', 'aperture-core' ); ?></h3>
+					<p>
+						<?php
+						/* translators: %d: number of delivery files. */
+						printf( esc_html( _n( '%d final', '%d finals', count( $plan['entries'] ), 'aperture-core' ) ), count( $plan['entries'] ) );
+						printf(
+							/* translators: 1: total final size in MiB, 2: ZIP input budget in MiB. */
+							esc_html__( ' · %1$s of %2$d MiB ZIP budget', 'aperture-core' ),
+							esc_html( number_format_i18n( $plan['total'] / 1048576, 2 ) ),
+							(int) ( $plan['limit'] / 1048576 )
+						);
+						/* translators: %d: release lifetime in days. */
+						printf( esc_html( _n( ' · %d day of access', ' · %d days of access', $plan['days'], 'aperture-core' ) ), (int) $plan['days'] );
+						/* translators: %d: maximum downloads per release. */
+						printf( esc_html( _n( ' · %d download', ' · %d downloads', $plan['downloads'], 'aperture-core' ) ), (int) $plan['downloads'] );
+						?>
+					</p>
+					<div class="ap-proof-grid">
+						<?php foreach ( $plan['entries'] as $index => $entry ) : ?>
+							<article class="ap-proof-card">
+								<?php self::preview_link( $project_id, $plan['assets'][ $index ], null ); ?>
+								<div class="ap-proof-info">
+									<strong class="ap-archive-name"><?php echo esc_html( $entry['archive_entry_name'] ); ?></strong>
+									<?php if ( $entry['display_label'] !== $entry['archive_entry_name'] ) : ?>
+										<span><?php /* translators: %s: filename before ZIP disambiguation. */ printf( esc_html__( 'Uploaded as %s', 'aperture-core' ), esc_html( $entry['display_label'] ) ); ?></span>
+									<?php endif; ?>
+									<span><?php /* translators: 1: approved proof ID, 2: file size. */ printf( esc_html__( 'Proof #%1$d · %2$s', 'aperture-core' ), (int) $entry['proof_asset_id'], esc_html( (string) size_format( $entry['byte_size'], 2 ) ) ); ?></span>
+								</div>
+							</article>
+						<?php endforeach; ?>
+					</div>
+				<?php endif; ?>
+
 				<?php if ( $latest_release ) : ?>
 					<p>
 						<?php /* translators: 1: release ID, 2: proofing round number. */ printf( esc_html__( 'Latest release (#%1$d, Round %2$d):', 'aperture-core' ), (int) $latest_id, (int) $latest_release->proofing_revision ); ?>
-						<?php if ( null !== $latest_release->revoked_at ) : ?>
-							<strong><?php esc_html_e( 'Revoked', 'aperture-core' ); ?></strong> <?php /* translators: %s: revocation date and time. */ printf( esc_html__( '%s UTC.', 'aperture-core' ), esc_html( (string) $latest_release->revoked_at ) ); ?>
-						<?php elseif ( $active_release ) : ?>
-							<strong><?php esc_html_e( 'Active', 'aperture-core' ); ?></strong> <?php /* translators: 1: release expiry date and time, 2: downloads used, 3: download limit. */ printf( esc_html__( '— expires %1$s UTC · Downloads used: %2$d of %3$d', 'aperture-core' ), esc_html( (string) $latest_release->expires_at ), (int) $latest_release->download_count, (int) $latest_release->max_downloads ); ?>
+						<strong><?php echo esc_html( $release_label ); ?></strong>
+						<?php if ( 'revoked' === $release_status ) : ?>
+							<?php /* translators: %s: revocation date and time. */ printf( esc_html__( '%s UTC.', 'aperture-core' ), esc_html( (string) $latest_release->revoked_at ) ); ?>
 						<?php else : ?>
-							<strong><?php esc_html_e( 'Expired', 'aperture-core' ); ?></strong> <?php /* translators: 1: release expiry date and time, 2: downloads used, 3: download limit. */ printf( esc_html__( '%1$s UTC · Downloads used: %2$d of %3$d', 'aperture-core' ), esc_html( (string) $latest_release->expires_at ), (int) $latest_release->download_count, (int) $latest_release->max_downloads ); ?>
+							<?php /* translators: 1: release expiry, 2: downloads used, 3: limit. */ printf( esc_html__( 'Expiry %1$s UTC · Downloads used %2$d of %3$d', 'aperture-core' ), esc_html( (string) $latest_release->expires_at ), (int) $latest_release->download_count, (int) $latest_release->max_downloads ); ?>
 						<?php endif; ?>
 					</p>
 				<?php endif; ?>
@@ -1747,12 +1787,13 @@ final class Admin {
 					</ul>
 				<?php endif; ?>
 
-				<?php if ( $can_deliver && array() === $release_blockers && ! $active_release && ! ( $latest_release && null !== $latest_release->revoked_at ) ) : ?>
+				<?php if ( $can_deliver && array() === $release_blockers && in_array( $release_status, array( 'none', 'expired' ), true ) && $plan ) : ?>
 					<div class="aperture-action-group">
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 							<input type="hidden" name="action" value="aperture_release_project">
 							<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-							<?php wp_nonce_field( 'aperture_release_project_' . $project_id ); ?>
+							<input type="hidden" name="plan_hash" value="<?php echo esc_attr( $plan['plan_hash'] ); ?>">
+							<?php wp_nonce_field( 'aperture_release_project_' . $project_id . '_' . $plan['plan_hash'] ); ?>
 							<p>
 								<button type="submit" class="button button-primary"><?php esc_html_e( 'Release Gallery to Client', 'aperture-core' ); ?></button>
 								<span><?php esc_html_e( 'Packages exactly the approved finals into a private ZIP and issues a limited download grant.', 'aperture-core' ); ?></span>
@@ -1761,7 +1802,7 @@ final class Admin {
 					</div>
 				<?php endif; ?>
 
-				<?php if ( $can_deliver && $active_release ) : ?>
+				<?php if ( $can_deliver && 'active' === $release_status ) : ?>
 					<div class="aperture-action-group">
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 							<input type="hidden" name="action" value="aperture_manage_release">
@@ -1777,9 +1818,9 @@ final class Admin {
 					</div>
 				<?php endif; ?>
 
-				<?php if ( $can_deliver && $latest_release && ( $active_release || ( null !== $latest_release->revoked_at && $is_owner ) ) ) : ?>
+				<?php if ( $can_deliver && $latest_release && ( $can_revoke || ( 'revoked' === $release_status && $is_owner && $plan && ! $release_blockers ) ) ) : ?>
 					<div class="aperture-danger-zone">
-						<?php if ( $active_release ) : ?>
+						<?php if ( $can_revoke ) : ?>
 							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 								<input type="hidden" name="action" value="aperture_manage_release">
 								<input type="hidden" name="op" value="revoke">
@@ -1797,7 +1838,8 @@ final class Admin {
 								<input type="hidden" name="op" value="restore">
 								<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 								<input type="hidden" name="release_id" value="<?php echo (int) $latest_id; ?>">
-								<?php wp_nonce_field( 'aperture_manage_release_' . $project_id . '_' . (int) $latest_id . '_restore' ); ?>
+								<input type="hidden" name="plan_hash" value="<?php echo esc_attr( $plan['plan_hash'] ); ?>">
+								<?php wp_nonce_field( 'aperture_manage_release_' . $project_id . '_' . (int) $latest_id . '_restore_' . $plan['plan_hash'] ); ?>
 								<p>
 									<button type="submit" class="button"><?php esc_html_e( 'Restore / Issue New Release', 'aperture-core' ); ?></button>
 									<span class="description"><?php esc_html_e( 'Restoring access never revives a revoked grant — it issues a brand-new release and download link (owner only).', 'aperture-core' ); ?></span>
@@ -1943,6 +1985,13 @@ final class Admin {
 						</td>
 					</tr>
 					<tr>
+						<th><label for="ap_zip_limit"><?php esc_html_e( 'ZIP input limit (MiB)', 'aperture-core' ); ?></label></th>
+						<td>
+							<input type="number" id="ap_zip_limit" name="max_zip_mb" min="1" max="512" value="<?php echo (int) ( Media::zip_limit() / 1048576 ); ?>">
+							<p class="description"><?php esc_html_e( 'Shared hosting default is 128 MiB. Increase only after testing disk quota and request time on this host.', 'aperture-core' ); ?></p>
+						</td>
+					</tr>
+					<tr>
 						<th><label for="ap_invite_days"><?php esc_html_e( 'Invitation Lifetime (days)', 'aperture-core' ); ?></label></th>
 						<td><input type="number" id="ap_invite_days" name="invite_days" min="1" max="60" value="<?php echo (int) $settings['invite_days']; ?>" style="width:80px;"></td>
 					</tr>
@@ -2016,6 +2065,7 @@ final class Admin {
 			120
 		);
 		$next['storage_root']   = $storage;
+		$next['max_zip_mb']     = self::bounded_int( Security::posted_identifier( 'max_zip_mb' ), 1, 512, (int) ( Media::zip_limit() / 1048576 ) );
 		$next['max_upload_mb']  = self::bounded_int( isset( $_POST['max_upload_mb'] ) && is_scalar( $_POST['max_upload_mb'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_upload_mb'] ) ) : null, 1, 64, (int) $current['max_upload_mb'] );
 		$next['max_upload_mp']  = self::bounded_int( Security::posted_identifier( 'max_upload_mp' ), 1, 64, (int) ( Media::upload_limits()['pixels'] / 1000000 ) );
 		$next['invite_days']    = self::bounded_int( isset( $_POST['invite_days'] ) && is_scalar( $_POST['invite_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['invite_days'] ) ) : null, 1, 60, (int) $current['invite_days'] );
@@ -2850,7 +2900,7 @@ final class Admin {
 		 */
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Acquire release rows before token rows.
-		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, approval_id, proofing_revision, zip_rel_path, revoked_at, expires_at FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( 'releases' ), $project_id ) );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, approval_id, proofing_revision, zip_rel_path, revoked_at, expires_at, download_count, max_downloads FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( 'releases' ), $project_id ) );
 		if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
 			return null;
 		}
@@ -2954,11 +3004,12 @@ final class Admin {
 	public static function handle_release_project(): never {
 		self::require_action( 'release_project' );
 		$project_id = Security::posted_id( 'project_id' );
-		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_release_project_' . $project_id ) );
+		$plan_hash  = Security::posted_identifier( 'plan_hash' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_release_project_' . $project_id . '_' . $plan_hash ) );
 		$project = self::require_project( $project_id, true );
 
 		$uid    = get_current_user_id();
-		$result = self::create_release( $project, $uid );
+		$result = self::create_release( $project, $uid, $plan_hash );
 		if ( is_string( $result ) ) {
 			self::delivery_failure( $project_id, 'release.create', $result, $result );
 		}
@@ -2978,7 +3029,8 @@ final class Admin {
 		if ( ! in_array( $op, array( 'extend', 'revoke', 'restore' ), true ) || ( 'restore' === $op && ! Security::is_owner() ) ) {
 			Security::deny( 'capability_denied' );
 		}
-		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_manage_release_' . $project_id . '_' . $release_id . '_' . $op ) );
+		$plan_hash = 'restore' === $op ? Security::posted_identifier( 'plan_hash' ) : '';
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_manage_release_' . $project_id . '_' . $release_id . '_' . $op . ( 'restore' === $op ? '_' . $plan_hash : '' ) ) );
 		$project = self::require_project( $project_id, true );
 
 		/**
@@ -3041,7 +3093,7 @@ final class Admin {
 			self::redirect_project( $project_id, 'extend' === $op ? 'release_extended' : 'release_revoked', 'release' );
 		}
 
-		$result = self::create_release( $project, $uid, $release_id );
+		$result = self::create_release( $project, $uid, $plan_hash, $release_id );
 		if ( is_string( $result ) ) {
 			self::delivery_failure( $project_id, 'release.manage', $result, 'restore_' . $result );
 		}
@@ -3065,12 +3117,12 @@ final class Admin {
 		 */
 		global $wpdb;
 		$old = $row->expires_at ?? null;
-		if ( ! is_string( $old ) || $old <= Security::utc_now() ) {
+		if ( ! is_string( $old ) || 'active' !== Security::release_status( $row ) ) {
 			return false;
 		}
 		$expiry = gmdate( 'Y-m-d H:i:s', (int) strtotime( $old ) + $days * 86400 );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Check active expiry and session in the write.
-		$changed = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET expires_at = %s WHERE id = %d AND project_id = %d AND revoked_at IS NULL AND expires_at = %s AND @ap_tx_token = %s', Schema::table( 'releases' ), $expiry, $release_id, $project_id, $old, $token ) ?? '' );
+		$changed = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET expires_at = %s WHERE id = %d AND project_id = %d AND revoked_at IS NULL AND expires_at = %s AND download_count < max_downloads AND @ap_tx_token = %s', Schema::table( 'releases' ), $expiry, $release_id, $project_id, $old, $token ) ?? '' );
 		if ( 1 !== $changed || ! Security::statement_ok() ) {
 			return false;
 		}
@@ -3090,7 +3142,12 @@ final class Admin {
 	private static function delivery_failure( int $id, string $action, string $result, string $reason ): never {
 		$unknown = Security::UNCERTAIN === $result;
 		Security::audit( 'user:' . get_current_user_id(), $action, 'project:' . $id, $unknown ? 'error' : 'deny', $unknown ? 'commit_uncertain' : $reason );
-		self::redirect_project( $id, $unknown ? 'delivery_uncertain' : 'err_blocked', 'proofing.reopen' === $action ? 'proofs' : 'release' );
+		$notice = match ( $result ) {
+			Security::UNCERTAIN => 'delivery_uncertain',
+			'release_plan_stale', 'zip_disk_space', 'zip_budget_exceeded' => $result,
+			default => 'err_blocked',
+		};
+		self::redirect_project( $id, $notice, 'proofing.reopen' === $action ? 'proofs' : 'release' );
 	}
 
 	/**
@@ -3099,10 +3156,11 @@ final class Admin {
 	 *
 	 * @param object $project Project.
 	 * @param int    $uid Uid.
+	 * @param string $plan_hash Reviewed delivery bound to the nonce.
 	 * @param int    $restore_id Owner-authorized revoked release, or zero for ordinary creation.
 	 * @return array{url:string}|string Private URL on success, blocker reason code on failure.
 	 */
-	private static function create_release( object $project, int $uid, int $restore_id = 0 ): array|string {
+	private static function create_release( object $project, int $uid, string $plan_hash, int $restore_id = 0 ): array|string {
 		/**
 		 * WordPress connection.
 		 *
@@ -3161,23 +3219,24 @@ final class Admin {
 		}
 
 		$plan = self::release_plan( $project_id, $rev, $approval, false );
-		if ( null === $plan ) {
-			return 'missing_final';
+		if ( null === $plan || ! hash_equals( $plan_hash, $plan['plan_hash'] ) ) {
+			return 'release_plan_stale';
 		}
-		$settings  = Security::settings();
-		$days      = max( 1, (int) $settings['release_days'] );
-		$limit     = max( 1, (int) $settings['max_downloads'] );
+		$days      = $plan['days'];
+		$limit     = $plan['downloads'];
 		$raw_token = bin2hex( random_bytes( 32 ) );
-		$stage     = Media::build_release_zip( $project_id, $rev, $plan['assets'] );
+		$stage     = Media::build_release_zip( $project_id, $rev, $plan['entries'] );
 		if ( is_wp_error( $stage ) ) {
-			return 'zip_' . $stage->get_error_code();
+			$code = $stage->get_error_code();
+			return is_string( $code ) ? $code : 'zip_failed';
 		}
 
+		$stale      = false;
 		$key        = $stage['key'];
 		$handle     = $stage['handle'];
 		$release_id = 0;
 		$result     = Security::transaction(
-			static function ( string $token ) use ( $project_id, $rev, $uid, $restore_id, $plan, $financial, $days, $limit, $raw_token, &$key, $handle, &$release_id ): bool {
+			static function ( string $token ) use ( $project_id, $rev, $uid, $restore_id, $plan, $financial, $days, $limit, $raw_token, &$key, $handle, &$release_id, &$stale ): bool {
 				/**
 				 * WordPress connection.
 				 *
@@ -3194,7 +3253,8 @@ final class Admin {
 					return false;
 				}
 				$current = self::release_plan( $project_id, $rev, $state['approval'], true );
-				if ( ! $current || $current['manifest'] !== $plan['manifest'] || $current['sources'] !== $plan['sources'] ) {
+				if ( ! $current || ! hash_equals( $plan['plan_hash'], $current['plan_hash'] ) || $current['total'] > $current['limit'] ) {
+					$stale = true;
 					return false;
 				}
 				$rows = self::lock_delivery( $project_id );
@@ -3275,7 +3335,7 @@ final class Admin {
 					error_log( 'Aperture: release archive cleanup requires inspection.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Redacted failed compensation diagnostic.
 				}
 			}
-			return $result;
+			return $stale && Security::ROLLED_BACK === $result ? 'release_plan_stale' : $result;
 		}
 		$url = add_query_arg(
 			array(
@@ -3319,7 +3379,7 @@ final class Admin {
 	 * @param int    $rev      Proofing revision.
 	 * @param object $approval Frozen approval.
 	 * @param bool   $locked   Revalidate under project lock.
-	 * @return array{assets:list<\stdClass>,manifest:string,sources:list<string>}|null
+	 * @return array{assets:list<\stdClass>,entries:list<array{proof_asset_id:int,final_asset_id:int,derivative_rel_path:string,display_label:string,archive_entry_name:string,byte_size:int,mime_type:string}>,manifest:string,plan_hash:string,total:int,limit:int,days:int,downloads:int}|null
 	 */
 	private static function release_plan( int $id, int $rev, object $approval, bool $locked ): ?array {
 		/**
@@ -3350,6 +3410,9 @@ final class Admin {
 		$assets   = array();
 		$manifest = array();
 		$sources  = array();
+		$names    = array();
+		$total    = 0;
+		$limit    = Media::zip_limit();
 		foreach ( $ids as $proof ) {
 			if ( ! is_int( $proof ) || $proof < 1 || ! isset( $latest[ $proof ] ) ) {
 				return null;
@@ -3357,30 +3420,59 @@ final class Admin {
 			$asset = $latest[ $proof ];
 			unset( $latest[ $proof ] );
 			$final = filter_var( $asset->id ?? null, FILTER_VALIDATE_INT );
-			if ( ! is_int( $final ) || $final < 1 || ! is_string( $asset->derivative_rel_path ) || ! is_string( $asset->display_label ) || ! is_string( $asset->sha256_hex ) ) {
+			if ( ! is_int( $final ) || $final < 1 || ! is_string( $asset->derivative_rel_path ) || ! is_string( $asset->display_label )
+				|| ! is_string( $asset->sha256_hex ) || ! is_string( $asset->mime_type ) ) {
 				return null;
 			}
 			$file = Media::open_private_file( $id, 'finals', $asset->derivative_rel_path );
 			if ( null === $file ) {
 				return null;
 			}
-			$stat       = $file['handle']->fstat();
-			$assets[]   = $asset;
-			$sources[]  = implode( ':', array( $asset->sha256_hex, $stat['dev'], $stat['ino'], $stat['size'], $stat['mtime'] ) );
-			$manifest[] = array(
+			$name = sanitize_file_name( $asset->display_label );
+			if ( '' === $name || str_contains( $name, '/' ) || str_contains( $name, '\\' ) || in_array( $name, array( '.', '..' ), true ) ) {
+				return null;
+			}
+			$base   = $name;
+			$dot    = strrpos( $base, '.' );
+			$suffix = 2;
+			while ( isset( $names[ strtolower( $name ) ] ) ) {
+				$name = false === $dot ? $base . '-' . $suffix : substr( $base, 0, $dot ) . '-' . $suffix . substr( $base, $dot );
+				++$suffix;
+			}
+			$names[ strtolower( $name ) ] = true;
+			$total                       += $file['size'];
+			$stat                         = $file['handle']->fstat();
+			$assets[]                     = $asset;
+			$sources[]                    = implode( ':', array( $asset->sha256_hex, $stat['dev'], $stat['ino'], $stat['size'], $stat['mtime'] ) );
+			$manifest[]                   = array(
 				'proof_asset_id'      => $proof,
 				'final_asset_id'      => $final,
 				'derivative_rel_path' => $asset->derivative_rel_path,
 				'display_label'       => $asset->display_label,
+				'archive_entry_name'  => $name,
+				'byte_size'           => $file['size'],
+				'mime_type'           => $asset->mime_type,
 			);
 		}
 		$encoded = wp_json_encode( $manifest );
-		return is_string( $encoded ) ? array(
-			'assets'   => $assets,
-			'manifest' => $encoded,
-			'sources'  => $sources,
-		) : null;
+		if ( ! is_string( $encoded ) ) {
+			return null;
+		}
+		$settings  = Security::settings();
+		$days      = max( 1, (int) $settings['release_days'] );
+		$downloads = max( 1, (int) $settings['max_downloads'] );
+		return array(
+			'days'      => $days,
+			'downloads' => $downloads,
+			'assets'    => $assets,
+			'entries'   => $manifest,
+			'manifest'  => $encoded,
+			'plan_hash' => hash( 'sha256', $encoded . '|' . $days . '|' . $downloads . '|' . implode( '|', $sources ) ),
+			'total'     => $total,
+			'limit'     => $limit,
+		);
 	}
+
 
 	/**
 	 * Display the bearer only in the issuing POST response.
@@ -3759,6 +3851,9 @@ final class Admin {
 			'release_extended'     => array( 'success', __( 'Release expiry extended.', 'aperture-core' ) ),
 			'release_revoked'      => array( 'success', __( 'Release revoked. Client access stops on the next request.', 'aperture-core' ) ),
 			'err_invalid'          => array( 'error', __( 'The submission was incomplete or invalid. Nothing was changed.', 'aperture-core' ) ),
+			'release_plan_stale'   => array( 'error', __( 'The delivery changed. Review the updated preview before releasing again.', 'aperture-core' ) ),
+			'zip_disk_space'       => array( 'error', __( 'Insufficient disk space for the ZIP and 32 MiB reserve. Free space before trying again.', 'aperture-core' ) ),
+			'zip_budget_exceeded'  => array( 'error', __( 'The finals exceed the ZIP input limit. Review the delivery preview.', 'aperture-core' ) ),
 			'err_blocked'          => array( 'error', __( 'That action is blocked by the current project state. Nothing was changed.', 'aperture-core' ) ),
 			'err_upload_failed'    => array( 'error', __( 'No files could be uploaded. Check the file type, size, and pixel limits.', 'aperture-core' ) ),
 			'err_storage'          => array( 'error', __( 'The storage directory was rejected. It must exist or be creatable outside the public web root.', 'aperture-core' ) ),

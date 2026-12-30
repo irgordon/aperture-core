@@ -522,11 +522,12 @@ def release_faults(site, fpm, owner, page):
 
         try:
             refused = overlap(site, [request,request], while_blocked=change_final)
-            require(all('err_blocked' in h.get('location','') for h,_ in refused)
+            require(all('release_plan_stale' in h.get('location','') for h,_ in refused)
                     and archives(site)==before and site.sql(count)==rows,
                     'changed final between ZIP creation and persistence retires both attempts')
         finally:
             site.sql("UPDATE wp_aperture_assets SET display_label='final.jpg' WHERE project_id=1 AND asset_kind='final'")
+        request = delivery_request(owner, owner.get(str(page.url)), 'aperture_manage_release', 'restore')
         site.sql("CREATE TRIGGER reject_grant BEFORE INSERT ON wp_aperture_tokens FOR EACH ROW "
                  "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'")
         try:

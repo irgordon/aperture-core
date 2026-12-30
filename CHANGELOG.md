@@ -13,6 +13,9 @@ Original supplied ZIP SHA-256 — `02c04481d687ba9462e6e51f33a557b235ca167186330
 - Studio owners can remove up to 50 unapproved proofs at a time. Studio skips proofs with client activity, attached finals or release references. It deletes files only after confirming the database change.
 - Drop edited finals into **Match Finals** and review matches to approved proofs before uploading. Studio matches unique filename stems regardless of case or extension. Assign ambiguous or unmatched files manually and confirm replacements.
 - If another tab changes a match while a batch is waiting, Studio stops that file and asks you to refresh. Other files continue uploading one at a time.
+- Review the matched finals, ZIP filenames, sizes, access period and download allowance before releasing or restoring a gallery. Studio asks for another review if the delivery changes.
+- ZIP creation now reads from disk and stores JPEGs without recompression. The default input budget is 128 MiB, adjustable from 1 to 512 MiB. When the host reports free space, Studio reserves 32 MiB of headroom.
+- Exhausted galleries show their used allowance. Extending expiry is unavailable once the client has used all downloads.
 
 ### Installation, authorization and transactions
 

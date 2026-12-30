@@ -16,8 +16,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Media {
 
-	public const MAX_PIXELS    = 64_000_000; // Hard ceiling. The default is 25 MP.
-	public const MAX_ZIP_BYTES = 67_108_864; // 64 MB archive cap for synchronous shared-host ZIP builds
+	public const MAX_PIXELS = 64_000_000; // Hard ceiling. The default is 25 MP.
 
 	private const ALLOWED_MIMES = array(
 		'image/jpeg' => 'jpg',
@@ -696,69 +695,69 @@ final class Media {
 		}
 	}
 
+	/** Effective per-archive input budget in bytes. */
+	public static function zip_limit(): int {
+		$mb = filter_var( Security::settings()['max_zip_mb'] ?? null, FILTER_VALIDATE_INT );
+		return max( 1, min( 512, is_int( $mb ) ? $mb : 128 ) ) * 1048576;
+	}
+
 	/**
-	 * Build release-bound ZIP containing only metadata-stripped final copies from the exact manifest (DL-4, PR-2).
+	 * Build a private ZIP from the exact reviewed entries, outside the project lock.
 	 *
-	 * @param int                $project_id   Project the release belongs to.
-	 * @param int                $revision     Proofing revision number.
-	 * @param array<int, object> $final_assets Final asset rows to package.
-	 * @return array{key:string,handle:\SplFileObject}|\WP_Error Pinned, private staging file.
+	 * @param int   $project_id Authorized project.
+	 * @param int   $revision   Approved round.
+	 * @param array $entries    Ordered manifest from the release plan.
+	 * @phpstan-param list<array{derivative_rel_path:string,archive_entry_name:string,byte_size:int,mime_type:string}> $entries
+	 * @return array{key:string,handle:\SplFileObject}|\WP_Error Pinned staging file.
 	 */
-	public static function build_release_zip( int $project_id, int $revision, array $final_assets ): array|\WP_Error {
-		if ( array() === $final_assets ) {
-			return new \WP_Error( 'empty_release', __( 'No matched final images available to package.', 'aperture-core' ) );
+	public static function build_release_zip( int $project_id, int $revision, array $entries ): array|\WP_Error {
+		if ( ! $entries ) {
+			return new \WP_Error( 'empty_release' );
 		}
-
-		$total_bytes = 0;
-		$entries     = array();
-		$used_names  = array();
-
-		foreach ( $final_assets as $asset ) {
-			$key  = (string) $asset->derivative_rel_path;
-			$file = self::open_private_file( $project_id, 'finals', $key );
-			if ( null === $file ) {
-				return new \WP_Error( 'media_unavailable', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
-			}
-			$size         = $file['size'];
-			$total_bytes += $size;
-			if ( self::MAX_ZIP_BYTES < $total_bytes ) {
-				return new \WP_Error( 'zip_budget_exceeded', __( 'Gallery exceeds the 64 MB shared-hosting ZIP archive budget.', 'aperture-core' ) );
-			}
-
-			$base_name = sanitize_file_name( (string) $asset->display_label );
-			if ( '' === $base_name ) {
-				$base_name = 'photo-' . (int) $asset->id . '.jpg';
-			}
-			if ( isset( $used_names[ strtolower( $base_name ) ] ) ) {
-				$base_name = ( (int) $asset->id ) . '-' . $base_name;
-			}
-			$used_names[ strtolower( $base_name ) ] = true;
-			$entries[]                              = array(
-				'file' => $file,
-				'name' => $base_name,
-			);
+		$total = array_sum( array_column( $entries, 'byte_size' ) );
+		if ( $total > self::zip_limit() ) {
+			return new \WP_Error( 'zip_budget_exceeded' );
 		}
-
 		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.tmp', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
 		$zip_dest = Security::resolve_project_path( $project_id, 'archives', $zip_rel, false );
 		if ( is_wp_error( $zip_dest ) ) {
 			return $zip_dest;
 		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Some hosts cannot report free space. Never expose the private path.
+		$free = function_exists( 'disk_free_space' ) ? @disk_free_space( dirname( $zip_dest ) ) : false;
+		if ( false === $free ) {
+			error_log( 'Aperture: archive free space unavailable. Skipping disk preflight.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fixed operational message.
+		} elseif ( $free < $total + 32 * 1048576 ) {
+			return new \WP_Error( 'zip_disk_space' );
+		}
 
 		$zip = new \ZipArchive();
 		if ( true !== $zip->open( $zip_dest, \ZipArchive::CREATE | \ZipArchive::EXCL ) ) {
-			return new \WP_Error( 'zip_open_failed', __( 'Could not create private ZIP archive.', 'aperture-core' ) );
+			return new \WP_Error( 'zip_open_failed' );
 		}
-
 		try {
 			foreach ( $entries as $item ) {
-				$file = $item['file'];
-				$data = $file['handle']->fread( $file['size'] );
-				if ( false === $data || strlen( $data ) !== $file['size'] || ! $zip->addFromString( $item['name'], $data ) ) {
+				$file = self::open_private_file( $project_id, 'finals', $item['derivative_rel_path'] );
+				$name = $item['archive_entry_name'];
+				if ( ! $file || $file['size'] !== $item['byte_size'] || '' === $name || basename( $name ) !== $name
+					|| str_contains( $name, '\\' ) || in_array( $name, array( '.', '..' ), true ) ) {
 					$zip->unchangeAll();
-					return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+					return new \WP_Error( 'release_plan_stale' );
 				}
-				unset( $data );
+				// Open now, not lazily by filename during close. Never overwrite an earlier entry.
+				$path = $file['handle']->getPathname();
+				$stat = $file['handle']->fstat();
+				if ( ! $zip->addFile( $path, $name, 0, 0, \ZipArchive::FL_OPEN_FILE_NOW )
+					|| ( 'image/jpeg' === $item['mime_type'] && ! $zip->setCompressionName( $name, \ZipArchive::CM_STORE ) ) ) {
+					$zip->unchangeAll();
+					return new \WP_Error( 'zip_entry_failed' );
+				}
+				clearstatcache( true );
+				$after = lstat( $path );
+				if ( ! $after || $after['dev'] !== $stat['dev'] || $after['ino'] !== $stat['ino'] || 1 !== $after['nlink'] || realpath( $path ) !== $path ) {
+					$zip->unchangeAll();
+					return new \WP_Error( 'release_plan_stale' );
+				}
 			}
 			if ( $zip->close() && @chmod( $zip_dest, 0640 ) ) {
 				$staged = self::open_private_file( $project_id, 'archives', $zip_rel );

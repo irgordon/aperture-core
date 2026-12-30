@@ -1419,13 +1419,7 @@ final class Portal {
 				(int) $project->proofing_revision
 			)
 		);
-		if ( ! is_object( $release ) || null !== $release->revoked_at ) {
-			return null;
-		}
-		if ( (string) $release->expires_at <= Security::utc_now() ) {
-			return null;
-		}
-		if ( (int) $release->download_count >= (int) $release->max_downloads ) {
+		if ( ! is_object( $release ) || 'active' !== Security::release_status( $release ) ) {
 			return null;
 		}
 
