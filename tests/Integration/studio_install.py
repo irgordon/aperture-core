@@ -537,6 +537,121 @@ def queue_matrix(owner, sessions, detail, second, post_url, nonce):
               and len(files()-before)==2 and site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE "
               f"correlation_id='{operation}' AND action_key='asset.upload' AND outcome='commit'")=='1',
               'Concurrent queue retry commits one photo, one receipt and one pair of files')
+    removal_matrix(owner, detail, post_url, nonce, asset['id'], files, lambda: send(op))
+
+
+def removal_matrix(owner, detail, post_url, nonce, target, files, replay):
+    page = owner.get(detail+'&tab=proofs')
+    fields = dict(action='aperture_delete_assets', project_id='1', proofing_revision='2',
+                  _wpnonce=nonce(page,'delete_assets'))
+    def remove(*ids, **extra):
+        return owner.post(post_url, headers={'Origin':site.base},
+                          data={**fields,'asset_ids[]':[str(i) for i in ids],**extra},follow_redirects=False)
+    table = 'wp_aperture_assets'
+    rows = site.sql(f"SELECT id FROM {table} WHERE project_id=1 AND proofing_revision=2 AND asset_kind='proof' ORDER BY id")
+    other, protected = [int(i) for i in rows.splitlines() if int(i)!=target][:2]
+    def paths(i):
+        return {site.tmp/'private'/key for key in site.sql(
+            f'SELECT original_rel_path,derivative_rel_path FROM {table} WHERE id={i}').split('\t')}
+    expected = paths(target) | paths(other)
+    before = files()
+    denial(remove(target,proofing_revision='1'),'Removal nonce is round-bound','nonce_invalid')
+    denial(remove(target,project_id='2'),'Removal nonce is project-bound','nonce_invalid')
+    denial(remove('1bad'),'Removal rejects malformed IDs','invalid_request')
+    denial(remove(*range(1,52)),'Removal caps open file pairs','invalid_request')
+    def skipped(label):
+        result = remove(protected)
+        check('ok=0&fail=1' in result.headers.get('location','') and files()==before and
+              site.sql(f'SELECT id FROM {table} WHERE id={protected}')==str(protected), label)
+    site.sql('''INSERT INTO wp_aperture_approvals
+        (project_id,proofing_revision,selected_asset_ids_json,selected_count,total_price_cents,currency,approved_at)
+        SELECT project_id,2,selected_asset_ids_json,selected_count,total_price_cents,currency,approved_at
+        FROM wp_aperture_approvals WHERE project_id=1 AND proofing_revision=1''')
+    try:
+        denial(remove(target),'Approval after page load blocks removal','removal_refused')
+        check(files()==before, 'Late approval preserves files')
+    finally:
+        site.sql('DELETE FROM wp_aperture_approvals WHERE project_id=1 AND proofing_revision=2')
+    original = site.sql(f'SELECT HEX(original_rel_path) FROM {table} WHERE id={protected}')
+    try:
+        site.sql(f"UPDATE {table} SET original_rel_path=(SELECT original_rel_path FROM "
+                 f"(SELECT original_rel_path FROM {table} WHERE project_id=2 LIMIT 1) AS f) WHERE id={protected}")
+        skipped('Foreign original key cannot remove either file')
+    finally:
+        site.sql(f"UPDATE {table} SET original_rel_path=UNHEX('{original}') WHERE id={protected}")
+    releases = 'wp_aperture_releases'
+    rid = site.sql(f'SELECT MIN(id) FROM {releases} WHERE project_id=1')
+    old = site.sql(f'SELECT HEX(manifest_json) FROM {releases} WHERE id={rid}')
+    try:
+        site.sql(f"UPDATE {releases} SET manifest_json=JSON_SET(manifest_json,'$[0].proof_asset_id',{protected}) WHERE id={rid}")
+        skipped('Historical release references protect a proof')
+    finally:
+        site.sql(f"UPDATE {releases} SET manifest_json=UNHEX('{old}') WHERE id={rid}")
+    final = site.sql(f"SELECT MIN(id) FROM {table} WHERE asset_kind='final' AND project_id=1")
+    parent = site.sql(f'SELECT parent_asset_id FROM {table} WHERE id={final}')
+    try:
+        site.sql(f'UPDATE {table} SET parent_asset_id={protected} WHERE id={final}')
+        skipped('A matched final blocks proof removal')
+    finally:
+        site.sql(f'UPDATE {table} SET parent_asset_id={parent} WHERE id={final}')
+    site.sql(f"""INSERT INTO wp_aperture_selections
+        (project_id,proofing_revision,asset_id,is_selected,client_comment,updated_at)
+        VALUES(1,2,{protected},0,'Please keep',UTC_TIMESTAMP())""")
+    skipped('Comment on an unselected proof prevents removal')
+    site.sql(f"UPDATE wp_aperture_selections SET is_selected=1,client_comment='' WHERE asset_id={protected}")
+    skipped('Selected proof without a comment remains protected')
+    site.sql(f"UPDATE wp_aperture_selections SET is_selected=0 WHERE asset_id={protected}")
+    snapshot = state()
+    site.sql("""DELIMITER //
+CREATE TRIGGER reject_delete BEFORE INSERT ON wp_aperture_audit FOR EACH ROW
+BEGIN IF NEW.action_key='asset.delete' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'; END IF; END//
+""")
+    try:
+        denial(remove(target),'Removal rolls back before denial','removal_refused')
+        check(files()==before and state()==snapshot, 'Failed removal receipt preserves both files and asset')
+    finally:
+        site.sql('DROP TRIGGER reject_delete')
+    if args.race_fpm:
+        from studio_races import pool, post
+        marker = site.tmp/'commit-mode'
+        try:
+            with pool(site,args.race_fpm):
+                marker.write_text('before')
+                h,_ = post(site,owner,post_url,{**fields,'asset_ids[]':str(target)})
+                check('removal_review' in h.get('location','') and files()==before and state()==snapshot,
+                      'Uncertain removal leaves both files intact')
+        finally:
+            marker.unlink(missing_ok=True)
+    foreign = site.sql(f'SELECT MIN(id) FROM {table} WHERE project_id=2')
+    result = remove(target,other,target,protected,final,foreign)
+    check('ok=2&fail=3' in result.headers.get('location','') and files()==before-expected and
+          site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE action_key='asset.delete' AND outcome='commit'")=='2',
+          'Bulk removal deduplicates IDs, skips protected and foreign rows, unlinks only committed pairs')
+    after = state()
+    response = replay()
+    check(response.status_code==409 and response.json()['code']=='asset_removed' and
+          state()==after and files()==before-expected, 'Delayed upload retry cannot recreate a removed proof')
+    if args.race_fpm:
+        # The server committed but the connection dropped before PHP confirmed it.
+        uncertain = int(site.sql(f"SELECT id FROM {table} WHERE display_label='parallel.jpg' AND project_id=1"))
+        retained = paths(uncertain)
+        try:
+            with pool(site,args.race_fpm):
+                marker.write_text('after')
+                h,_ = post(site,owner,post_url,{**fields,'asset_ids[]':str(uncertain)})
+                check('removal_review' in h.get('location','') and files()==before-expected
+                      and not site.sql(f'SELECT id FROM {table} WHERE id={uncertain}'),
+                      'Lost removal acknowledgement keeps files even after database commit')
+        finally:
+            marker.unlink(missing_ok=True)
+        # Operator reconciliation in this disposable fixture only, after proving the row absent.
+        for path in retained:
+            path.unlink()
+        expected |= retained
+    site.sql(f'DELETE FROM wp_aperture_selections WHERE asset_id={protected}')
+    remaining = paths(protected)
+    check('ok=1&fail=0' in remove(protected).headers.get('location','') and files()==before-expected-remaining,
+          'Single proof removal uses the same guarded action')
 
 
 def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
@@ -560,10 +675,10 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         sessions[name] = session
     other, staff = sessions['other'], sessions['helper']
     actions = ('claim_owner onboarding_owner onboarding_identity onboarding_storage onboarding_finish '
-               'save_settings create_project update_assignment upload_assets publish_invite reopen_proofing '
+               'save_settings create_project update_assignment upload_assets delete_assets publish_invite reopen_proofing '
                'record_payment clear_hold release_project manage_release').split()
     registered = re.findall(r"'aperture_(\w+)'\s*=> array\( self::class, 'handle_", (source/'includes/class-admin.php').read_text())
-    check(len(registered) == 15 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
+    check(len(registered) == 16 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
     projects = admin+'aperture-projects'
     detail = projects+'&project_id=1'
     screens = [projects, detail, projects+'&action=new', admin+'aperture-project-new',
@@ -606,7 +721,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
             deny(sessions[name],action)
         for url in screens:
             deny(sessions[name],url,method='READ')
-        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 15 actions and six screen routes')
+        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 16 actions and six screen routes')
     for method in ('GET','HEAD'):
         prior = len(reasons)
         for action in actions:
@@ -622,7 +737,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         deny(owner,action)
     wrong = nonce(owner.get(admin+'aperture-project-new'),'create_project')
     for action in actions[5:]:
-        fields = dict(project_id=1,asset_kind='proof',release_id=1,op='restore')
+        fields = dict(project_id=1,proofing_revision=1,asset_kind='proof',release_id=1,op='restore')
         deny(owner,action,'nonce_invalid',**fields)
         deny(owner,action,'nonce_invalid',_wpnonce='invalid',**fields)
         cross = nonce(owner.get(admin+'aperture-settings'),'save_settings') if action == 'create_project' else wrong
@@ -642,6 +757,8 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     second = projects+'&project_id=2'
     submit(owner,owner.get(second),'aperture_update_assignment',{'assigned_staff_id':str(users['helper'])})
     proof_page = staff.get(second)
+    deny(staff,'delete_assets',project_id=2,proofing_revision=1)
+    check('aperture_delete_assets' not in proof_page.text,'Assigned staff have no proof removal controls')
     proof_nonce = nonce(proof_page,'upload_assets')
     final_page = staff.get(detail+'&tab=finals')
     final_nonce = nonce(final_page,'upload_assets')

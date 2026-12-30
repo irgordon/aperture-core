@@ -369,7 +369,7 @@
 		}
 		event.preventDefault();
 		// Snapshot on open so completed uploads can safely update the grid.
-		links = Array.from( document.querySelectorAll( 'a.ap-preview' ) );
+		links = Array.from( document.querySelectorAll( 'a.ap-preview' ) ).filter( ( preview ) => ! preview.closest( '[hidden]' ) );
 		viewer.querySelectorAll( '[data-step]' ).forEach( function ( button ) {
 			button.hidden = links.length === 1;
 		} );
@@ -462,7 +462,17 @@
 		info.append( element( 'strong', '', asset.label ), element( 'span', '', 'Proof #' + asset.id +
 			' · ' + asset.width + '×' + asset.height + ' · ' + Math.round( asset.byte_size / 1024 ) + ' KB' ), badges );
 		card.append( link, info );
+		card.dataset.selected = '0';
+		card.dataset.commented = '0';
+		card.dataset.hasFinal = '0';
+		const controls = document.querySelector( '#ap-remove-controls' );
+		if ( controls ) {
+			const actions = controls.content.cloneNode( true );
+			actions.querySelectorAll( '[name="asset_ids[]"]' ).forEach( ( field ) => { field.value = asset.id; } );
+			card.append( actions );
+		}
 		grid.append( card );
+		document.dispatchEvent( new Event( 'aperture-proof-added' ) );
 		document.querySelector( '.ap-proof-count' ).textContent = grid.children.length;
 		if ( badge ) {
 			badge.textContent = '(' + grid.children.length + ')';
@@ -514,6 +524,10 @@
 				} else if ( item.row.dataset.state !== 'cancelled' ) {
 					if ( result && result.status === 'failed' ) {
 						item.state( 'failed', result.message );
+						if ( result.code === 'asset_removed' ) {
+							item.file = null;
+							item.row.querySelector( 'button' ).hidden = true;
+						}
 					} else if ( xhr.status === 403 || xhr.status === 405 ) {
 						item.state( 'failed', 'Access denied. Refresh and check the project round.' );
 					} else if ( xhr.status === 413 ) {
@@ -626,4 +640,97 @@
 			next();
 		} );
 	} );
+} )();
+
+( function () {
+	'use strict';
+
+	const filters = document.querySelector( '.ap-filters' );
+	if ( ! filters ) {
+		return;
+	}
+	const bulk = document.querySelector( '#ap-remove-bulk' );
+	const select = document.querySelector( '.ap-select-visible' );
+	const matches = {
+		all: () => true,
+		selected: ( card ) => card.dataset.selected === '1',
+		unselected: ( card ) => card.dataset.selected === '0',
+		commented: ( card ) => card.dataset.commented === '1',
+		missing: ( card ) => card.dataset.hasFinal === '0'
+	};
+	let filter = 'all';
+
+	function available() {
+		return Array.from( document.querySelectorAll( '.ap-proof-card:not([hidden]) .ap-proof-actions input' ) );
+	}
+
+	function selection() {
+		if ( ! bulk ) {
+			return;
+		}
+		const boxes = available();
+		const count = boxes.filter( ( box ) => box.checked ).length;
+		select.disabled = ! boxes.length;
+		select.checked = count > 0 && count === boxes.length;
+		select.indeterminate = count > 0 && count < boxes.length;
+		bulk.querySelector( 'button' ).disabled = ! count || count > 50;
+		bulk.querySelector( '[role=status]' ).textContent = count + ' checked' + ( count > 50 ? ' · Choose up to 50' : '' );
+	}
+
+	function refresh() {
+		const cards = document.querySelectorAll( '.ap-proof-card' );
+		let count = 0;
+		cards.forEach( function ( card ) {
+			card.hidden = ! matches[ filter ]( card );
+			const box = card.querySelector( 'input' );
+			if ( card.hidden && box ) {
+				box.checked = false;
+			}
+			if ( ! card.hidden ) {
+				count++;
+			}
+		} );
+		filters.querySelector( '[role=status]' ).textContent = count + ' of ' + cards.length + ' shown';
+		selection();
+	}
+
+	filters.hidden = false;
+	filters.addEventListener( 'click', function ( event ) {
+		if ( event.target.dataset.filter ) {
+			filter = event.target.dataset.filter;
+			filters.querySelectorAll( 'button' ).forEach( function ( button ) {
+				button.setAttribute( 'aria-pressed', String( button.dataset.filter === filter ) );
+			} );
+			refresh();
+		}
+	} );
+	if ( bulk ) {
+		select.parentElement.hidden = false;
+		select.onchange = function () {
+			available().forEach( function ( box, index ) {
+				box.checked = select.checked && index < 50;
+			} );
+			selection();
+		};
+		document.addEventListener( 'change', function ( event ) {
+			if ( event.target.matches( '.ap-proof-actions input' ) ) {
+				selection();
+			}
+		} );
+		document.querySelectorAll( '.ap-removal' ).forEach( function ( form ) {
+			form.addEventListener( 'submit', function ( event ) {
+				if ( document.querySelector( '.ap-queue [data-state="queued"], .ap-queue [data-state="uploading"], .ap-queue [data-state="processing"]' ) ) {
+					event.preventDefault();
+					bulk.querySelector( '[role=status]' ).textContent = 'Finish or cancel uploads before removing proofs.';
+					return;
+				}
+				const count = form === bulk ? available().filter( ( box ) => box.checked ).length : 1;
+				if ( ! count || ! window.confirm( 'Permanently remove ' + count + ( count === 1 ? ' proof and its original?' : ' proofs and their originals?' ) ) ) {
+					event.preventDefault();
+				}
+			} );
+		} );
+	}
+	document.addEventListener( 'aperture-proof-added', refresh );
+	refresh();
 } )();
