@@ -4,6 +4,9 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Issue only one delivery link when release or restoration requests overlap. A changed final or balance during ZIP preparation requires a fresh review.
+- Protect the last download allowance across simultaneous file and ZIP requests. Reopening proofing retires previous access in the same transaction.
+
 - Record each submitted manual payment form once. Open a fresh form for another installment.
 - Reject refunds above the settled balance and require a new review if the ledger changes before a hold is cleared.
 - Keep existing delivery active during a partial refund hold. A full refund revokes delivery together with the ledger entry.

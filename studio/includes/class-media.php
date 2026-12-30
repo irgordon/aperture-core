@@ -298,9 +298,9 @@ final class Media {
 	 * @param int                $project_id   Project the release belongs to.
 	 * @param int                $revision     Proofing revision number.
 	 * @param array<int, object> $final_assets Final asset rows to package.
-	 * @return string|\WP_Error Relative ZIP storage key, or an error.
+	 * @return array{key:string,handle:\SplFileObject}|\WP_Error Pinned, private staging file.
 	 */
-	public static function build_release_zip( int $project_id, int $revision, array $final_assets ): string|\WP_Error {
+	public static function build_release_zip( int $project_id, int $revision, array $final_assets ): array|\WP_Error {
 		if ( array() === $final_assets ) {
 			return new \WP_Error( 'empty_release', __( 'No matched final images available to package.', 'aperture-core' ) );
 		}
@@ -335,7 +335,7 @@ final class Media {
 			);
 		}
 
-		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.zip', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
+		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.tmp', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
 		$zip_dest = Security::resolve_project_path( $project_id, 'archives', $zip_rel, false );
 		if ( is_wp_error( $zip_dest ) ) {
 			return $zip_dest;
@@ -346,24 +346,72 @@ final class Media {
 			return new \WP_Error( 'zip_open_failed', __( 'Could not create private ZIP archive.', 'aperture-core' ) );
 		}
 
-		foreach ( $entries as $item ) {
-			$file = $item['file'];
-			$data = $file['handle']->fread( $file['size'] );
-			if ( false === $data || strlen( $data ) !== $file['size'] || ! $zip->addFromString( $item['name'], $data ) ) {
-				$zip->unchangeAll();
-				$zip->close();
-				return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+		try {
+			foreach ( $entries as $item ) {
+				$file = $item['file'];
+				$data = $file['handle']->fread( $file['size'] );
+				if ( false === $data || strlen( $data ) !== $file['size'] || ! $zip->addFromString( $item['name'], $data ) ) {
+					$zip->unchangeAll();
+					return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+				}
+				unset( $data );
 			}
-			unset( $data );
+			if ( $zip->close() && @chmod( $zip_dest, 0640 ) ) {
+				$staged = self::open_private_file( $project_id, 'archives', $zip_rel );
+				if ( null !== $staged ) {
+					return array(
+						'key'    => $zip_rel,
+						'handle' => $staged['handle'],
+					);
+				}
+			}
+		} catch ( \Throwable ) {
+			return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+		} finally {
+			unset( $zip );
+			if ( ! isset( $staged ) && Security::resolve_project_path( $project_id, 'archives', $zip_rel ) === $zip_dest ) {
+				wp_delete_file( $zip_dest );
+			}
 		}
+		return new \WP_Error( 'zip_close_failed', __( 'Failed finalizing gallery ZIP archive.', 'aperture-core' ) );
+	}
 
-		if ( ! $zip->close() ) {
-			@unlink( $zip_dest );
-			return new \WP_Error( 'zip_close_failed', __( 'Failed finalizing gallery ZIP archive.', 'aperture-core' ) );
+	/**
+	 * Reject a replaced or linked staging file before promotion or cleanup.
+	 *
+	 * @param int            $project_id Project owning the attempt.
+	 * @param string         $key        Current archive key.
+	 * @param \SplFileObject $handle     Descriptor pinned after ZIP close.
+	 */
+	public static function archive_path( int $project_id, string $key, \SplFileObject $handle ): ?string {
+		$path = Security::resolve_project_path( $project_id, 'archives', $key );
+		if ( ! is_string( $path ) ) {
+			return null;
 		}
-		@chmod( $zip_dest, 0640 );
+		$stat = lstat( $path );
+		$held = $handle->fstat();
+		return false !== $stat && 1 === $stat['nlink'] && $stat['dev'] === $held['dev'] && $stat['ino'] === $held['ino'] && $stat['size'] > 0 ? $path : null;
+	}
 
-		return $zip_rel;
+	/**
+	 * Promote in the same private directory and verify the original descriptor.
+	 *
+	 * @param int            $project_id Project owning the attempt.
+	 * @param string         $key        Updated immediately after promotion.
+	 * @param \SplFileObject $handle     Descriptor pinned after ZIP close.
+	 */
+	public static function promote_archive( int $project_id, string &$key, \SplFileObject $handle ): bool {
+		$source = self::archive_path( $project_id, $key, $handle );
+		$final  = substr( $key, 0, -4 ) . '.zip';
+		$target = Security::resolve_project_path( $project_id, 'archives', $final, false );
+		if ( null === $source || ! str_ends_with( $key, '.tmp' ) || ! is_string( $target ) || dirname( $source ) !== dirname( $target ) ) {
+			return false;
+		}
+		if ( ! rename( $source, $target ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Same-directory atomic promotion requires a local rename.
+			return false;
+		}
+		$key = $final;
+		return self::archive_path( $project_id, $key, $handle ) === $target;
 	}
 
 	/**

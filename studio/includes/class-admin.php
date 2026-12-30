@@ -15,7 +15,7 @@ defined( 'ABSPATH' ) || exit;
  * Admin UI and admin-post handlers: projects, uploads, invitations, payments, releases, settings.
  *
  * @phpstan-type FinancialState array{
- *     approval_id:?int, satisfied:bool, due_cents:int, paid_cents:int, balance_cents:int,
+ *     project:object, approval:?object, approval_id:?int, satisfied:bool, due_cents:int, paid_cents:int, balance_cents:int,
  *     currency:string, payment_required:bool, partial_refund_hold:bool, latest_payment_id:int,
  *     is_release_eligible:bool, entries:array<int,\stdClass>
  * }
@@ -1352,7 +1352,8 @@ final class Admin {
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="margin-top:12px;">
 						<input type="hidden" name="action" value="aperture_reopen_proofing">
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-						<?php wp_nonce_field( 'aperture_reopen_proofing_' . $project_id ); ?>
+						<input type="hidden" name="proofing_revision" value="<?php echo (int) $rev; ?>">
+						<?php wp_nonce_field( 'aperture_reopen_proofing_' . $project_id . '_' . $rev ); ?>
 						<p>
 							<button type="submit" class="button"><?php /* translators: %d: new proofing round number. */ printf( esc_html__( 'Reopen Proofing (Start Round %d)', 'aperture-core' ), (int) $rev + 1 ); ?></button>
 							<span><?php /* translators: %d: proofing round number. */ printf( esc_html__( 'The Round %d approval stays on record. Outstanding invitations, sessions, and download grants stop working.', 'aperture-core' ), (int) $rev ); ?></span>
@@ -2175,53 +2176,41 @@ final class Admin {
 	public static function handle_reopen_proofing(): never {
 		self::require_action( 'reopen_proofing' );
 		$project_id = Security::posted_id( 'project_id' );
-		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_reopen_proofing_' . $project_id ) );
-		$project = self::require_project( $project_id );
-
-		global $wpdb;
-		$uid = get_current_user_id();
-		$rev = (int) $project->proofing_revision;
-
-		$approval = $wpdb->get_row(
-			$wpdb->prepare(
-				'SELECT id FROM %i WHERE project_id = %d AND proofing_revision = %d',
-				Schema::table( 'approvals' ),
-				$project_id,
-				$rev
-			)
+		$rev        = Security::posted_identifier( 'proofing_revision' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_reopen_proofing_' . $project_id . '_' . $rev ) );
+		self::require_project( $project_id );
+		$uid    = get_current_user_id();
+		$result = Security::transaction(
+			static function ( string $token ) use ( $project_id, $rev, $uid ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$state = self::lock_financial_state( $project_id );
+				if ( ! $state || ! $state['approval_id'] || ( $state['project']->proofing_revision ?? null ) !== $rev
+					|| null === self::lock_delivery( $project_id ) || ! self::retire_delivery( $project_id, $token, true ) ) {
+					return false;
+				}
+				$updated = $wpdb->query(
+					$wpdb->prepare(
+						"UPDATE %i SET proofing_revision = proofing_revision + 1, status = 'proofing', updated_at = %s
+						WHERE id = %d AND proofing_revision = %d AND @ap_tx_token = %s",
+						Schema::table( 'projects' ),
+						Security::utc_now(),
+						$project_id,
+						$rev,
+						$token
+					) ?? ''
+				);
+				return 1 === $updated && Security::statement_ok()
+					&& Security::audit( 'user:' . $uid, 'proofing.reopen', 'project:' . $project_id, 'commit', 'reopened_from_rev_' . $rev, $token );
+			}
 		);
-		if ( ! $approval || 'archived' === (string) $project->status ) {
-			Security::audit( 'user:' . $uid, 'proofing.reopen', 'project:' . $project_id, 'deny', 'no_approval_to_reopen' );
-			self::redirect_project( $project_id, 'err_blocked' );
+		if ( Security::COMMITTED !== $result ) {
+			self::delivery_failure( $project_id, 'proofing.reopen', $result, 'no_approval_to_reopen' );
 		}
-
-		// Prior approval rows are preserved untouched (PR-4). Outstanding client
-		// access for the old round stops: tokens are revoked and old-round
-		// releases are revoked so old links cannot authorize the new revision.
-		self::revoke_project_tokens( $project_id );
-		$wpdb->query(
-			$wpdb->prepare(
-				'UPDATE %i SET revoked_at = %s WHERE project_id = %d AND proofing_revision = %d AND revoked_at IS NULL',
-				Schema::table( 'releases' ),
-				Security::utc_now(),
-				$project_id,
-				$rev
-			)
-		);
-
-		$wpdb->update(
-			Schema::table( 'projects' ),
-			array(
-				'proofing_revision' => $rev + 1,
-				'status'            => 'proofing',
-				'updated_at'        => Security::utc_now(),
-			),
-			array( 'id' => $project_id ),
-			array( '%d', '%s', '%s' ),
-			array( '%d' )
-		);
-
-		Security::audit( 'user:' . $uid, 'proofing.reopen', 'project:' . $project_id, 'commit', 'reopened_from_rev_' . $rev );
 		self::redirect_project( $project_id, 'proofing_reopened' );
 	}
 
@@ -2324,7 +2313,7 @@ final class Admin {
 						return false;
 					}
 				}
-				if ( 'refund_full' === $entry_type && ! self::revoke_refunded_delivery( $project_id, $token ) ) {
+				if ( 'refund_full' === $entry_type && ( null === self::lock_delivery( $project_id ) || ! self::retire_delivery( $project_id, $token ) ) ) {
 					return false;
 				}
 				return Security::audit( 'user:' . $uid, 'payment.record', $subject, 'commit', 'entry_' . $entry_type, $token );
@@ -2334,33 +2323,57 @@ final class Admin {
 	}
 
 	/**
-	 * Revoke delivery after locking releases and then tokens under the project lock.
+	 * Lock children after the project, always releases before tokens.
 	 *
-	 * @param int    $project_id Locked project.
-	 * @param string $token      Transaction guard.
+	 * @param int $project_id Locked project.
+	 * @return list<\stdClass>|null Current releases in ID order, or null on failure.
 	 */
-	private static function revoke_refunded_delivery( int $project_id, string $token ): bool {
+	private static function lock_delivery( int $project_id ): ?array {
 		/**
 		 * WordPress connection.
 		 *
 		 * @var \wpdb $wpdb
 		 */
 		global $wpdb;
-		foreach ( array( 'releases', 'tokens' ) as $table ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Obtain current child locks in delivery order.
-			$locked = $wpdb->query( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( $table ), $project_id ) ?? '' );
-			if ( false === $locked || ! Security::statement_ok() ) {
-				return false;
-			}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Acquire release rows before token rows.
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, approval_id, proofing_revision, zip_rel_path, revoked_at, expires_at FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( 'releases' ), $project_id ) );
+		if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
+			return null;
 		}
+		$releases = array();
+		foreach ( $rows as $row ) {
+			if ( ! $row instanceof \stdClass ) {
+				return null;
+			}
+			$releases[] = $row;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize grant replacement after release locks.
+		$locked = $wpdb->query( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( 'tokens' ), $project_id ) ?? '' );
+		return false !== $locked && Security::statement_ok() ? $releases : null;
+	}
+
+	/**
+	 * Retire delivery under existing child locks.
+	 *
+	 * @param int    $project_id Locked project.
+	 * @param string $token      Transaction guard.
+	 * @param bool   $reopen     Also revoke proofing credentials.
+	 */
+	private static function retire_delivery( int $project_id, string $token, bool $reopen = false ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
 		$now = Security::utc_now();
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Revoke all remaining releases on the guarded session.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Revoke remaining releases on the guarded session.
 		$releases = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE project_id = %d AND revoked_at IS NULL AND @ap_tx_token = %s', Schema::table( 'releases' ), $now, $project_id, $token ) ?? '' );
 		if ( false === $releases || ! Security::statement_ok() ) {
 			return false;
 		}
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Revoke only outstanding download grants within the refund.
-		$grants = $wpdb->query( $wpdb->prepare( "UPDATE %i SET revoked_at = %s WHERE project_id = %d AND purpose = 'download' AND revoked_at IS NULL AND consumed_at IS NULL AND @ap_tx_token = %s", Schema::table( 'tokens' ), $now, $project_id, $token ) ?? '' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Reopening retires all grants while delivery changes retire download grants only.
+		$grants = $wpdb->query( $wpdb->prepare( "UPDATE %i SET revoked_at = %s WHERE project_id = %d AND (purpose = 'download' OR %d = 1) AND revoked_at IS NULL AND consumed_at IS NULL AND @ap_tx_token = %s", Schema::table( 'tokens' ), $now, $project_id, (int) $reopen, $token ) ?? '' );
 		if ( false === $grants || ! Security::statement_ok() ) {
 			return false;
 		}
@@ -2433,11 +2446,8 @@ final class Admin {
 		$uid    = get_current_user_id();
 		$result = self::create_release( $project, $uid );
 		if ( is_string( $result ) ) {
-			Security::audit( 'user:' . $uid, 'release.create', 'project:' . $project_id, 'deny', $result );
-			self::redirect_project( $project_id, 'err_blocked', 'release' );
+			self::delivery_failure( $project_id, 'release.create', $result, $result );
 		}
-
-		Security::audit( 'user:' . $uid, 'release.create', 'project:' . $project_id, 'commit', 'released_rev_' . (int) $project->proofing_revision );
 		self::present_link( $project_id, $result['url'], 'release' );
 	}
 
@@ -2457,6 +2467,11 @@ final class Admin {
 		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_manage_release_' . $project_id . '_' . $release_id . '_' . $op ) );
 		$project = self::require_project( $project_id, true );
 
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$uid = get_current_user_id();
 
@@ -2477,92 +2492,91 @@ final class Admin {
 			Security::deny( 'project_scope_denied' );
 		}
 
-		if ( 'extend' === $op ) {
-			if ( null !== $release->revoked_at || 1 === (int) $project->partial_refund_hold ) {
-				Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'deny', 'extend_blocked' );
-				self::redirect_project( $project_id, 'err_blocked', 'release' );
-			}
-			$days       = self::bounded_int( isset( $_POST['extend_days'] ) && is_scalar( $_POST['extend_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['extend_days'] ) ) : null, 1, 90, (int) Security::settings()['release_days'] );
-			$base_ts    = max( time(), strtotime( (string) $release->expires_at ) );
-			$new_expiry = gmdate( 'Y-m-d H:i:s', $base_ts + $days * DAY_IN_SECONDS );
-			$wpdb->update(
-				Schema::table( 'releases' ),
-				array( 'expires_at' => $new_expiry ),
-				array(
-					'id'         => $release_id,
-					'project_id' => $project_id,
-				),
-				array( '%s' ),
-				array( '%d', '%d' )
-			);
-			// Download tokens for the project must not outlive the old expiry.
-			$wpdb->query(
-				$wpdb->prepare(
-					'UPDATE %i SET expires_at = %s WHERE project_id = %d AND purpose = %s AND consumed_at IS NULL AND revoked_at IS NULL',
-					Schema::table( 'tokens' ),
-					$new_expiry,
-					$project_id,
-					'download'
-				)
-			);
-			Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'release_extended' );
-			self::redirect_project( $project_id, 'release_extended', 'release' );
-		}
-
-		if ( 'revoke' === $op ) {
-			if ( null === $release->revoked_at ) {
-				$wpdb->update(
-					Schema::table( 'releases' ),
-					array( 'revoked_at' => Security::utc_now() ),
-					array(
-						'id'         => $release_id,
-						'project_id' => $project_id,
-					),
-					array( '%s' ),
-					array( '%d', '%d' )
-				);
-			}
-			// SEC-018: revocation stops subsequent protected requests immediately.
-			self::revoke_project_tokens( $project_id, array( 'download' ) );
-			if ( 'released' === (string) $project->status ) {
-				$still_active = (int) $wpdb->get_var(
-					$wpdb->prepare(
-						'SELECT COUNT(*) FROM %i WHERE project_id = %d AND revoked_at IS NULL AND expires_at > %s',
-						Schema::table( 'releases' ),
-						$project_id,
-						Security::utc_now()
-					)
-				);
-				if ( 0 === $still_active ) {
-					$wpdb->update(
-						Schema::table( 'projects' ),
-						array(
-							'status'     => 'approved',
-							'updated_at' => Security::utc_now(),
-						),
-						array( 'id' => $project_id ),
-						array( '%s', '%s' ),
-						array( '%d' )
-					);
+		if ( 'restore' !== $op ) {
+			$days   = self::bounded_int( isset( $_POST['extend_days'] ) && is_scalar( $_POST['extend_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['extend_days'] ) ) : null, 1, 90, (int) Security::settings()['release_days'] );
+			$result = Security::transaction(
+				static function ( string $token ) use ( $project_id, $revision, $release_id, $op, $days, $uid, $release ): bool {
+					$state  = 'extend' === $op ? self::lock_financial_state( $project_id ) : null;
+					$parent = 'extend' === $op ? ( $state['project'] ?? null ) : self::lock_project( $project_id );
+					if ( ! $parent || ! Security::can_deliver_project( $parent, $uid ) || ( $parent->proofing_revision ?? null ) !== (string) $revision ) {
+						return false;
+					}
+					$rows = self::lock_delivery( $project_id );
+					$last = $rows ? end( $rows ) : null;
+					if ( ! $last instanceof \stdClass || ( $last->id ?? null ) !== (string) $release_id
+						|| ( $last->proofing_revision ?? null ) !== (string) $revision || null !== $last->revoked_at ) {
+						return false;
+					}
+					if ( 'extend' === $op ) {
+						$zip = $last->zip_rel_path ?? null;
+						if ( ! $state || ! $state['is_release_eligible'] || ( $last->approval_id ?? null ) !== (string) $state['approval_id']
+							|| ! is_string( $zip ) || null === Media::open_private_file( $project_id, 'archives', $zip )
+							|| ( $release->expires_at ?? null ) !== ( $last->expires_at ?? null )
+							|| ! self::extend_delivery( $project_id, $release_id, $last, $days, $token ) ) {
+							return false;
+						}
+					} elseif ( ! self::retire_delivery( $project_id, $token ) ) {
+						return false;
+					}
+					return Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'extend' === $op ? 'release_extended' : 'release_revoked', $token );
 				}
+			);
+			if ( Security::COMMITTED !== $result ) {
+				self::delivery_failure( $project_id, 'release.manage', $result, $op . '_blocked' );
 			}
-			Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'release_revoked' );
-			self::redirect_project( $project_id, 'release_revoked', 'release' );
+			self::redirect_project( $project_id, 'extend' === $op ? 'release_extended' : 'release_revoked', 'release' );
 		}
 
-		// Only the owner may restore revoked access, and only by issuing a
-		// fresh release and grant — a revoked release is never un-revoked.
-		if ( null === $release->revoked_at ) {
-			self::redirect_project( $project_id, 'err_blocked', 'release' );
-		}
-		$fresh_project = self::load_project( $project_id );
-		$result        = null !== $fresh_project ? self::create_release( $fresh_project, $uid, $release_id ) : 'project_missing';
+		$result = self::create_release( $project, $uid, $release_id );
 		if ( is_string( $result ) ) {
-			Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'deny', 'restore_' . $result );
-			self::redirect_project( $project_id, 'err_blocked', 'release' );
+			self::delivery_failure( $project_id, 'release.manage', $result, 'restore_' . $result );
 		}
-		Security::audit( 'user:' . $uid, 'release.manage', 'project:' . $project_id, 'commit', 'access_restored_fresh_release' );
 		self::present_link( $project_id, $result['url'], 'release' );
+	}
+
+	/**
+	 * Extend the current release and its sole outstanding grant together.
+	 *
+	 * @param int       $project_id Locked project.
+	 * @param int       $release_id Target release.
+	 * @param \stdClass $row        Locked release.
+	 * @param int       $days       Requested days.
+	 * @param string    $token      Session guard.
+	 */
+	private static function extend_delivery( int $project_id, int $release_id, \stdClass $row, int $days, string $token ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$old = $row->expires_at ?? null;
+		if ( ! is_string( $old ) || $old <= Security::utc_now() ) {
+			return false;
+		}
+		$expiry = gmdate( 'Y-m-d H:i:s', (int) strtotime( $old ) + $days * 86400 );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Check active expiry and session in the write.
+		$changed = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET expires_at = %s WHERE id = %d AND project_id = %d AND revoked_at IS NULL AND expires_at = %s AND @ap_tx_token = %s', Schema::table( 'releases' ), $expiry, $release_id, $project_id, $old, $token ) ?? '' );
+		if ( 1 !== $changed || ! Security::statement_ok() ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Require the matching outstanding grant on this connection.
+		$changed = $wpdb->query( $wpdb->prepare( "UPDATE %i SET expires_at = %s WHERE project_id = %d AND purpose = 'download' AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at = %s AND @ap_tx_token = %s", Schema::table( 'tokens' ), $expiry, $project_id, $old, $token ) ?? '' );
+		return 1 === $changed && Security::statement_ok();
+	}
+
+	/**
+	 * Record failures after rollback without presenting a bearer URL.
+	 *
+	 * @param int    $id     Project ID.
+	 * @param string $action Audit action.
+	 * @param string $result Transaction outcome.
+	 * @param string $reason Fixed diagnostic.
+	 */
+	private static function delivery_failure( int $id, string $action, string $result, string $reason ): never {
+		$unknown = Security::UNCERTAIN === $result;
+		Security::audit( 'user:' . get_current_user_id(), $action, 'project:' . $id, $unknown ? 'error' : 'deny', $unknown ? 'commit_uncertain' : $reason );
+		self::redirect_project( $id, $unknown ? 'delivery_uncertain' : 'err_blocked', 'proofing.reopen' === $action ? 'proofs' : 'release' );
 	}
 
 	/**
@@ -2575,6 +2589,11 @@ final class Admin {
 	 * @return array{url:string}|string Private URL on success, blocker reason code on failure.
 	 */
 	private static function create_release( object $project, int $uid, int $restore_id = 0 ): array|string {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 
 		$project_id = (int) $project->id;
@@ -2595,7 +2614,7 @@ final class Admin {
 				$rev
 			)
 		);
-		if ( ! $approval ) {
+		if ( ! is_object( $approval ) ) {
 			return 'no_approval';
 		}
 
@@ -2627,116 +2646,226 @@ final class Admin {
 			Security::deny( 'project_scope_denied' );
 		}
 
-		$approved_ids = json_decode( (string) $approval->selected_asset_ids_json, true );
-		if ( ! is_array( $approved_ids ) || array() === $approved_ids ) {
-			return 'empty_approval';
+		$plan = self::release_plan( $project_id, $rev, $approval, false );
+		if ( null === $plan ) {
+			return 'missing_final';
 		}
-
-		$final_assets = array();
-		$manifest     = array();
-		foreach ( $approved_ids as $aid ) {
-			$aid_int = (int) $aid;
-			$final   = $wpdb->get_row(
-				$wpdb->prepare(
-					'SELECT * FROM %i WHERE project_id = %d AND proofing_revision = %d AND asset_kind = %s AND parent_asset_id = %d ORDER BY id DESC LIMIT 1',
-					Schema::table( 'assets' ),
-					$project_id,
-					$rev,
-					'final',
-					$aid_int
-				)
-			);
-			if ( null === $final ) {
-				return 'missing_final';
-			}
-			$final_assets[] = $final;
-			$manifest[]     = array(
-				'proof_asset_id'      => $aid_int,
-				'final_asset_id'      => (int) $final->id,
-				'derivative_rel_path' => (string) $final->derivative_rel_path,
-				'display_label'       => (string) $final->display_label,
-			);
-		}
-
-		$zip_rel = Media::build_release_zip( $project_id, $rev, $final_assets );
-		if ( is_wp_error( $zip_rel ) ) {
-			return 'zip_' . $zip_rel->get_error_code();
-		}
-
-		$settings = Security::settings();
-		$expires  = gmdate( 'Y-m-d H:i:s', time() + max( 1, (int) $settings['release_days'] ) * DAY_IN_SECONDS );
-
-		$inserted = $wpdb->insert(
-			Schema::table( 'releases' ),
-			array(
-				'project_id'        => $project_id,
-				'approval_id'       => (int) $approval->id,
-				'proofing_revision' => $rev,
-				'manifest_json'     => (string) wp_json_encode( $manifest ),
-				'zip_rel_path'      => $zip_rel,
-				'max_downloads'     => max( 1, (int) $settings['max_downloads'] ),
-				'download_count'    => 0,
-				'expires_at'        => $expires,
-				'revoked_at'        => null,
-				'released_by'       => $uid,
-				'created_at'        => Security::utc_now(),
-			),
-			array( '%d', '%d', '%d', '%s', '%s', '%d', '%d', '%s', '%s', '%d', '%s' )
-		);
-		if ( 1 !== $inserted ) {
-			return 'release_insert_failed';
-		}
-		$release_id = (int) $wpdb->insert_id;
-
+		$settings  = Security::settings();
+		$days      = max( 1, (int) $settings['release_days'] );
+		$limit     = max( 1, (int) $settings['max_downloads'] );
 		$raw_token = bin2hex( random_bytes( 32 ) );
-		$token_ok  = $wpdb->insert(
-			Schema::table( 'tokens' ),
-			array(
-				'project_id'    => $project_id,
-				'client_id'     => (int) $project->client_id,
-				'purpose'       => 'download',
-				'token_hash'    => Security::download_digest( $raw_token, $release_id ),
-				'csrf_hash'     => null,
-				'otp_verified'  => 1,
-				'attempt_count' => 0,
-				'expires_at'    => $expires,
-				'consumed_at'   => null,
-				'revoked_at'    => null,
-				'created_at'    => Security::utc_now(),
-			),
-			array( '%d', '%d', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s', '%s' )
-		);
-		if ( 1 !== $token_ok ) {
-			$wpdb->update(
-				Schema::table( 'releases' ),
-				array( 'revoked_at' => Security::utc_now() ),
-				array( 'id' => $release_id ),
-				array( '%s' ),
-				array( '%d' )
-			);
-			return 'token_insert_failed';
+		$stage     = Media::build_release_zip( $project_id, $rev, $plan['assets'] );
+		if ( is_wp_error( $stage ) ) {
+			return 'zip_' . $stage->get_error_code();
 		}
 
-		$download_url = add_query_arg(
+		$key        = $stage['key'];
+		$handle     = $stage['handle'];
+		$release_id = 0;
+		$result     = Security::transaction(
+			static function ( string $token ) use ( $project_id, $rev, $uid, $restore_id, $plan, $financial, $days, $limit, $raw_token, &$key, $handle, &$release_id ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$state = self::lock_financial_state( $project_id );
+				if ( ! $state || ! $state['is_release_eligible'] || $financial['approval_id'] !== $state['approval_id']
+					|| ( $state['project']->proofing_revision ?? null ) !== (string) $rev
+					|| $financial['latest_payment_id'] !== $state['latest_payment_id']
+					|| ( $state['project']->client_id ?? null ) !== ( $financial['project']->client_id ?? null )
+					|| ! Security::can_deliver_project( $state['project'], $uid )
+					|| null === $state['approval'] ) {
+					return false;
+				}
+				$current = self::release_plan( $project_id, $rev, $state['approval'], true );
+				if ( ! $current || $current['manifest'] !== $plan['manifest'] || $current['sources'] !== $plan['sources'] ) {
+					return false;
+				}
+				$rows = self::lock_delivery( $project_id );
+				if ( null === $rows ) {
+					return false;
+				}
+				$last = null;
+				$now  = Security::utc_now();
+				foreach ( $rows as $row ) {
+					if ( null === $row->revoked_at && ( ! is_string( $row->expires_at ) || $row->expires_at > $now ) ) {
+						return false;
+					}
+					if ( ( $row->proofing_revision ?? null ) === (string) $rev ) {
+						$last = $row;
+					}
+				}
+				if ( $restore_id > 0 ) {
+					if ( ! $last || ! Security::is_owner( $uid ) || ( $last->id ?? null ) !== (string) $restore_id
+						|| null === $last->revoked_at || ( $last->approval_id ?? null ) !== (string) $state['approval_id']
+						|| ! is_string( $last->zip_rel_path ) || null === Media::open_private_file( $project_id, 'archives', $last->zip_rel_path ) ) {
+						return false;
+					}
+				} elseif ( $last && null !== $last->revoked_at ) {
+					return false;
+				}
+				$client_id = filter_var( $state['project']->client_id ?? null, FILTER_VALIDATE_INT );
+				if ( ! is_int( $client_id ) || $client_id < 1 || ! self::retire_delivery( $project_id, $token )
+					|| ! Media::promote_archive( $project_id, $key, $handle ) ) {
+					return false;
+				}
+				$expires  = gmdate( 'Y-m-d H:i:s', time() + $days * 86400 );
+				$inserted = $wpdb->query(
+					$wpdb->prepare(
+						'INSERT INTO %i (project_id, approval_id, proofing_revision, manifest_json, zip_rel_path, max_downloads, download_count, expires_at, released_by, created_at)
+						SELECT %d, %d, %d, %s, %s, %d, 0, %s, %d, %s FROM DUAL WHERE @ap_tx_token = %s',
+						Schema::table( 'releases' ),
+						$project_id,
+						$state['approval_id'],
+						$rev,
+						$plan['manifest'],
+						$key,
+						$limit,
+						$expires,
+						$uid,
+						$now,
+						$token
+					) ?? ''
+				);
+				if ( 1 !== $inserted || ! Security::statement_ok() || $wpdb->insert_id < 1 ) {
+					return false;
+				}
+				$release_id = $wpdb->insert_id;
+				$issued     = $wpdb->query(
+					$wpdb->prepare(
+						"INSERT INTO %i (project_id, client_id, purpose, token_hash, otp_verified, expires_at, created_at)
+						SELECT %d, %d, 'download', %s, 1, %s, %s FROM DUAL WHERE @ap_tx_token = %s",
+						Schema::table( 'tokens' ),
+						$project_id,
+						$client_id,
+						Security::download_digest( $raw_token, $release_id ),
+						$expires,
+						$now,
+						$token
+					) ?? ''
+				);
+				if ( 1 !== $issued || ! Security::statement_ok() ) {
+					return false;
+				}
+				$updated = $wpdb->query( $wpdb->prepare( "UPDATE %i SET status = 'released', updated_at = %s WHERE id = %d AND proofing_revision = %d AND status = 'approved' AND @ap_tx_token = %s", Schema::table( 'projects' ), $now, $project_id, $rev, $token ) ?? '' );
+				return 1 === $updated && Security::statement_ok()
+					&& Security::audit( 'user:' . $uid, $restore_id ? 'release.manage' : 'release.create', 'project:' . $project_id, 'commit', $restore_id ? 'access_restored_fresh_release' : 'released_rev_' . $rev, $token );
+			}
+		);
+		if ( Security::COMMITTED !== $result ) {
+			if ( Security::ROLLED_BACK === $result || self::archive_unreferenced( $project_id, $key ) ) {
+				$path = Media::archive_path( $project_id, $key, $handle );
+				if ( null === $path || ! wp_delete_file( $path ) ) {
+					error_log( 'Aperture: release archive cleanup requires inspection.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Redacted failed compensation diagnostic.
+				}
+			}
+			return $result;
+		}
+		$url = add_query_arg(
 			array(
 				'aperture' => 'download',
 				'token'    => $raw_token . '.' . $release_id,
 			),
 			Security::private_home_url()
 		);
+		return array( 'url' => $url );
+	}
 
-		$wpdb->update(
-			Schema::table( 'projects' ),
-			array(
-				'status'     => 'released',
-				'updated_at' => Security::utc_now(),
-			),
-			array( 'id' => $project_id ),
-			array( '%s', '%s' ),
-			array( '%d' )
+	/**
+	 * Wait for the original project writer to finish before proving absence.
+	 *
+	 * @param int    $project_id Project ID.
+	 * @param string $key        Attempt-specific archive key.
+	 */
+	private static function archive_unreferenced( int $project_id, string $key ): bool {
+		return Security::COMMITTED === Security::transaction(
+			static function () use ( $project_id, $key ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				if ( null === self::lock_project( $project_id ) ) {
+					return false;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Only a current post-barrier read can authorize cleanup.
+				$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE project_id = %d AND zip_rel_path = %s', Schema::table( 'releases' ), $project_id, $key ) );
+				return '0' === $count && Security::statement_ok();
+			}
 		);
+	}
 
-		return array( 'url' => $download_url );
+	/**
+	 * Match the newest derivative to each approved proof in snapshot order.
+	 *
+	 * @param int    $id       Project ID.
+	 * @param int    $rev      Proofing revision.
+	 * @param object $approval Frozen approval.
+	 * @param bool   $locked   Revalidate under project lock.
+	 * @return array{assets:list<\stdClass>,manifest:string,sources:list<string>}|null
+	 */
+	private static function release_plan( int $id, int $rev, object $approval, bool $locked ): ?array {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$json = $approval->selected_asset_ids_json ?? null;
+		$ids  = is_string( $json ) ? json_decode( $json, true ) : null;
+		if ( ! is_array( $ids ) || ! array_is_list( $ids ) || ! $ids || count( $ids ) !== filter_var( $approval->selected_count ?? null, FILTER_VALIDATE_INT ) ) {
+			return null;
+		}
+		$rows = $locked
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Match against current project derivatives and lock the revision range before release.
+			? $wpdb->get_results( $wpdb->prepare( "SELECT * FROM %i WHERE project_id = %d AND proofing_revision = %d AND asset_kind = 'final' ORDER BY id ASC FOR UPDATE", Schema::table( 'assets' ), $id, $rev ) )
+			: $wpdb->get_results( $wpdb->prepare( "SELECT * FROM %i WHERE project_id = %d AND proofing_revision = %d AND asset_kind = 'final' ORDER BY id ASC", Schema::table( 'assets' ), $id, $rev ) );
+		if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
+			return null;
+		}
+		$latest = array();
+		foreach ( $rows as $row ) {
+			if ( ! $row instanceof \stdClass || ! is_string( $row->parent_asset_id ) ) {
+				return null;
+			}
+			$latest[ (int) $row->parent_asset_id ] = $row;
+		}
+		$assets   = array();
+		$manifest = array();
+		$sources  = array();
+		foreach ( $ids as $proof ) {
+			if ( ! is_int( $proof ) || $proof < 1 || ! isset( $latest[ $proof ] ) ) {
+				return null;
+			}
+			$asset = $latest[ $proof ];
+			unset( $latest[ $proof ] );
+			$final = filter_var( $asset->id ?? null, FILTER_VALIDATE_INT );
+			if ( ! is_int( $final ) || $final < 1 || ! is_string( $asset->derivative_rel_path ) || ! is_string( $asset->display_label ) || ! is_string( $asset->sha256_hex ) ) {
+				return null;
+			}
+			$file = Media::open_private_file( $id, 'finals', $asset->derivative_rel_path );
+			if ( null === $file ) {
+				return null;
+			}
+			$stat       = $file['handle']->fstat();
+			$assets[]   = $asset;
+			$sources[]  = implode( ':', array( $asset->sha256_hex, $stat['dev'], $stat['ino'], $stat['size'], $stat['mtime'] ) );
+			$manifest[] = array(
+				'proof_asset_id'      => $proof,
+				'final_asset_id'      => $final,
+				'derivative_rel_path' => $asset->derivative_rel_path,
+				'display_label'       => $asset->display_label,
+			);
+		}
+		$encoded = wp_json_encode( $manifest );
+		return is_string( $encoded ) ? array(
+			'assets'   => $assets,
+			'manifest' => $encoded,
+			'sources'  => $sources,
+		) : null;
 	}
 
 	/**
@@ -2772,33 +2901,6 @@ final class Admin {
 		</html>
 		<?php
 		exit;
-	}
-
-	/**
-	 * Revoke unconsumed tokens for a project. The tokens table carries no
-	 * revision or release column, so revocation is scoped by project + purpose.
-	 *
-	 * @param int           $project_id Project id.
-	 * @param string[]|null $purposes   Null revokes every client-facing purpose.
-	 * @return void
-	 */
-	private static function revoke_project_tokens( int $project_id, ?array $purposes = null ): void {
-		global $wpdb;
-
-		$purposes = $purposes ?? array( 'invite', 'session', 'download', 'otp' );
-		if ( array() === $purposes ) {
-			return;
-		}
-		$placeholders = implode( ',', array_fill( 0, count( $purposes ), '%s' ) );
-		$wpdb->query(
-			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The interpolated {$placeholders} is a generated list of %d/%s tokens, one per bound ID; every value is bound through $wpdb->prepare() arguments, and the table name is bound via %i.
-				"UPDATE %i SET revoked_at = %s WHERE project_id = %d AND purpose IN ({$placeholders}) AND consumed_at IS NULL AND revoked_at IS NULL", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The interpolated {$placeholders} is a generated list of %d/%s tokens, one per bound ID; every value is bound through $wpdb->prepare() arguments, and the table name is bound via %i.
-				Schema::table( 'tokens' ),
-				Security::utc_now(),
-				$project_id,
-				...$purposes
-			)
-		);
 	}
 
 	/** Guard registered Studio screens before WordPress resolves menu permissions. */
@@ -2857,6 +2959,26 @@ final class Admin {
 	}
 
 	/**
+	 * Acquire the common project anchor before any child locks.
+	 *
+	 * @param int $project_id Authorized project.
+	 */
+	private static function lock_project( int $project_id ): ?\stdClass {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize financial decisions on the live project row.
+		$project = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d FOR UPDATE', Schema::table( 'projects' ), $project_id ) );
+		if ( ! Security::statement_ok() || ! $project instanceof \stdClass || 'archived' === ( $project->status ?? null ) ) {
+			return null;
+		}
+		return $project;
+	}
+
+	/**
 	 * Lock the parent before reading the current approval and payment history.
 	 *
 	 * @param int $project_id Authorized project.
@@ -2869,9 +2991,8 @@ final class Admin {
 		 * @var \wpdb $wpdb
 		 */
 		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize financial decisions on the live project row.
-		$project = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d FOR UPDATE', Schema::table( 'projects' ), $project_id ) );
-		if ( ! Security::statement_ok() || ! $project instanceof \stdClass || 'archived' === ( $project->status ?? null ) ) {
+		$project = self::lock_project( $project_id );
+		if ( null === $project ) {
 			return null;
 		}
 		$revision = filter_var( $project->proofing_revision ?? null, FILTER_VALIDATE_INT );
@@ -2944,6 +3065,8 @@ final class Admin {
 		}
 		$satisfied = 0 === $required || $paid >= $due;
 		return array(
+			'project'             => $project,
+			'approval'            => $approval,
 			'approval_id'         => $approved,
 			'satisfied'           => $satisfied,
 			'due_cents'           => $due,
@@ -3112,6 +3235,7 @@ final class Admin {
 			'upload_partial'       => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
 			'proofing_reopened'    => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
 			'payment_conflict'     => array( 'error', __( 'The entry or hold change was refused. Review the current ledger before submitting again.', 'aperture-core' ) ),
+			'delivery_uncertain'   => array( 'error', __( 'Delivery could not be confirmed. Review the release and audit history before retrying.', 'aperture-core' ) ),
 			'payment_uncertain'    => array( 'error', __( 'The payment change could not be confirmed. Check the ledger and audit history before retrying.', 'aperture-core' ) ),
 			'payment_recorded'     => array( 'success', __( 'Payment entry recorded.', 'aperture-core' ) ),
 			'hold_cleared'         => array( 'success', __( 'Partial refund hold cleared.', 'aperture-core' ) ),

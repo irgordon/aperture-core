@@ -562,7 +562,11 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     deny(staff,detail,'assignment_denied',method='READ')
     deny(staff,'upload_assets','assignment_denied',project_id=2,asset_kind='proof',_wpnonce=proof_nonce)
     verify(snapshot,'AUTH-02 unassignment invalidates access even with a valid nonce')
-    restored = submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
+    if args.race_fpm:
+        from studio_races import dual_issue
+        restored = dual_issue(site, args.race_fpm, owner, owner.get(detail+'&tab=release'), True)
+    else:
+        restored = submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
     fresh = issued_link(owner,restored,detail+'&tab=release','restoration')
     check(fresh!=old[1] and owner.get(fresh).status_code==200,'AUTH-22 restored grant opens a new landing')
     check(site.sql("SELECT COUNT(*),SUM(revoked_at IS NULL) FROM wp_aperture_releases WHERE project_id=1") == '2\t1',
@@ -600,7 +604,8 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         delivery.close()
         # Re-establish live delivery for the unchanged reopen regression.
         submit(owner,owner.get(payment_url),'aperture_record_payment',{'amount':'50.00','reason':'Fixture resettled'})
-        submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
+        from studio_races import release_faults
+        release_faults(site, args.race_fpm, owner, owner.get(detail+'&tab=release'))
         require(bool(site.sql(expiry)), 'reopen fixture has an active release')
     submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
     check(site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1') == '2'
@@ -980,7 +985,11 @@ foreach (array(array(0,'archives'),array(-1,'archives'),array(1,'unknown'),array
 echo 'denied';"""
             check(php(bad_scope)=='denied' and not archives.exists() and not (root/'unknown').exists(),
                   'AUTH-18 invalid project and category refused before directory creation')
-            r=submit(owner,r,'aperture_release_project',follow=False)
+            if args.race_fpm:
+                from studio_races import dual_issue
+                r=dual_issue(site,args.race_fpm,owner,r)
+            else:
+                r=submit(owner,r,'aperture_release_project',follow=False)
             check(site.sql('SELECT status FROM wp_aperture_projects')=='released','Gallery released')
             grant=issued_link(owner,r,pr+'&tab=release','delivery')
             check(bool(grant),'Download link produced')
@@ -998,8 +1007,12 @@ echo 'denied';"""
                   == ['file_transfer_started','zip_transfer_started']
                   and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='2',
                   'Only started file and ZIP transfers charge an allowance and record a start')
-            r=owner.get(pr+'&tab=release')
-            r=submit(owner,r,'aperture_manage_release',op='revoke')
+            if args.race_fpm:
+                from studio_races import allowance_races
+                allowance_races(site,args.race_fpm,owner,owner.get(pr+'&tab=release'),client,r)
+            else:
+                r=owner.get(pr+'&tab=release')
+                r=submit(owner,r,'aperture_manage_release',op='revoke')
             check(bool(site.sql('SELECT revoked_at FROM wp_aperture_releases')),'Revoke release')
             r=client.get(site.base+'/?aperture=portal')
             check(r.status_code==403 and 'download_zip' not in r.text,'Revoked session cannot access ZIP form')

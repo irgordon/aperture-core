@@ -1152,11 +1152,11 @@ final class Portal {
 	/**
 	 * Check both grants at the end of the lock order before accepting a change.
 	 *
-	 * @param array     $context Invitation context.
+	 * @param array     $context Bound client context.
 	 * @param \stdClass $project Locked project.
 	 * @phpstan-param PortalContext $context
 	 */
-	private static function lock_invitation( array $context, \stdClass $project ): bool {
+	private static function lock_session_grant( array $context, \stdClass $project ): bool {
 		/**
 		 * WordPress connection.
 		 *
@@ -1182,7 +1182,7 @@ final class Portal {
 				return false;
 			}
 			if ( self::field( $row, 'id' ) === (string) $context['grant_id'] ) {
-				if ( ! self::token_is_usable( $row, 'invite' ) ) {
+				if ( ! self::token_is_usable( $row, $context['purpose'] ) ) {
 					return false;
 				}
 			} elseif ( ! self::token_is_usable( $row, 'session' )
@@ -1255,7 +1255,7 @@ final class Portal {
 				}
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- A cached approval check cannot close the autosave race.
 				$approval = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d AND proofing_revision = %d FOR UPDATE', Schema::table( 'approvals' ), $id, $rev ) );
-				return null === $approval && Security::statement_ok() && self::lock_invitation( $context, $project )
+				return null === $approval && Security::statement_ok() && self::lock_session_grant( $context, $project )
 					&& Security::audit( $client, 'portal.select', 'project:' . $id, 'commit', 'saved', $token );
 			}
 		);
@@ -1350,7 +1350,7 @@ final class Portal {
 					return false;
 				}
 				$reason = 'invitation_invalid';
-				if ( ! self::lock_invitation( $context, $project ) ) {
+				if ( ! self::lock_session_grant( $context, $project ) ) {
 					return false;
 				}
 				$reason  = 'approval_write_failed';
@@ -1557,29 +1557,42 @@ final class Portal {
 	}
 
 	/**
-	 * Atomically claim one download (DL-2): the increment only lands when
-	 * the release is still live and under its cap, so concurrent redemptions
-	 * cannot both spend the last download.
+	 * Commit the last-slot claim and transfer-start receipt before sending bytes.
 	 *
-	 * @param object $release Release.
-	 * @return bool Result.
+	 * @param array  $context Verified session.
+	 * @param string $reason Transfer type.
+	 * @phpstan-param PortalContext $context
 	 */
-	private static function claim_download( object $release ): bool {
-		/**
-		 * WordPress database connection.
-		 *
-		 * @var \wpdb $wpdb
-		 */
-		global $wpdb;
-		$claimed = $wpdb->query(
-			$wpdb->prepare(
-				'UPDATE %i SET download_count = download_count + 1 WHERE id = %d AND download_count < max_downloads AND revoked_at IS NULL AND expires_at > %s',
-				Schema::table( 'releases' ),
-				(int) $release->id,
-				Security::utc_now()
-			) ?? ''
+	private static function claim_download( array $context, string $reason ): void {
+		$project = $context['project'];
+		$id      = (int) self::field( $project, 'id' );
+		$result  = Security::transaction(
+			static function ( string $token ) use ( $context, $project, $id, $reason ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$claimed = $wpdb->query(
+					$wpdb->prepare(
+						'UPDATE %i SET download_count = download_count + 1
+						WHERE id = %d AND project_id = %d AND proofing_revision = %d
+						AND download_count < max_downloads AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP() AND @ap_tx_token = %s',
+						Schema::table( 'releases' ),
+						$context['release_id'],
+						$id,
+						self::field( $project, 'proofing_revision' ),
+						$token
+					) ?? ''
+				);
+				return 1 === $claimed && Security::statement_ok() && self::lock_session_grant( $context, $project )
+					&& Security::audit( 'client:' . self::field( $context['client'], 'id' ), 'portal.download', 'project:' . $id, 'commit', $reason, $token );
+			}
 		);
-		return 1 === $claimed;
+		if ( Security::COMMITTED !== $result ) {
+			Security::deny( Security::UNCERTAIN === $result ? 'commit_uncertain' : 'download_claim_refused' );
+		}
 	}
 
 	/**
@@ -1633,12 +1646,7 @@ final class Portal {
 			Security::deny( 'storage_containment_denied', 404 );
 		}
 
-		if ( ! self::claim_download( $release ) ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'download_limit_reached' );
-			self::redirect_with_message( 'err_download' );
-		}
-
-		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'file_transfer_started' );
+		self::claim_download( $context, 'file_transfer_started' );
 		Media::stream_private_file(
 			$file,
 			(string) $asset->mime_type,
@@ -1667,12 +1675,7 @@ final class Portal {
 			Security::deny( 'storage_containment_denied', 404 );
 		}
 
-		if ( ! self::claim_download( $release ) ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'download_limit_reached' );
-			self::redirect_with_message( 'err_download' );
-		}
-
-		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'zip_transfer_started' );
+		self::claim_download( $context, 'zip_transfer_started' );
 		Media::stream_private_file(
 			$file,
 			'application/zip',

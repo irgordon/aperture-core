@@ -63,4 +63,4 @@ See the [current build and verification record](../adr/0013-studio-patch.md).
 | [0019 Step 4](../adr/0019-client-csrf-addendum.md) | Session-specific form tokens, origin validation and allowance protection |
 | [0019 Step 5](../adr/0019-private-delivery-addendum.md) | Private link presentation, file identity and download allowances |
 | [0019 Step 6](../adr/0019-local-https-addendum.md) | Project media boundaries, authorization matrix and local HTTPS verification |
-| [0020](../adr/0020-studio-transactions.md) | Owner claims, proof approvals, transaction recovery and financial state transitions |
+| [0020](../adr/0020-studio-transactions.md) | Owner claims, approvals, financial state, delivery transactions and archive recovery |

@@ -1,6 +1,6 @@
 # ADR 0020 · Studio transactions and cleanup
 
-P0.03 Steps 2 and 3 cover ownership, proof selections, approvals and financial state transitions. The original development baseline is 39b2a84. The remaining P0.03 increments stay open.
+P0.03 Steps 2–4 cover ownership, proof selections, approvals, financial state and delivery transactions. The original development baseline is 39b2a84. The remaining P0.03 increments stay open.
 
 ## Decision
 
@@ -70,6 +70,43 @@ The PHP 8.4.29 and MariaDB 11.8.10 disposable lab observed both waiting connecti
 The serial lane passed 258 checks and the FPM lane repeated all 258 plus 37 additional checks, including 17 new financial checks. A forced receipt failure rolled back the entry and hold. A forced grant revocation failure rolled back the release and ledger. An existing ZIP remained accessible during a partial hold while extension was refused. Full refund denied the same client session. Repeated payment submission failed, as did an edited hold review identifier. A fresh hold review succeeded.
 
 The Step 3 ruleset comparison found zero PHPCS errors, 216 warnings and 704 maximum-level PHPStan findings. Step 2 had 219 warnings and 748 findings. No new reported findings by file, method, identifier, message and occurrence.
+
+## Step 4 · Releases and download allowances
+
+Step 3 was checkpointed locally at `5d72168`. This increment preserves the nine tables, approval snapshot format, release manifest and bearer binding. The prior Step 3 limitation on unlocked release creation is addressed here. Reload existing proofing forms to obtain the revision-bound reopen nonce.
+
+### Staging and commit
+
+1. Check role, project, approval, outstanding balance, refund hold and restoration scope. Match the latest final for each selected proof. Build the ZIP outside the transaction under a random exclusive temporary key in the project's private archive directory. Keep an open descriptor after ZIP close.
+2. Lock the project, approval and ledger. Verify the revision, client, actor, payment watermark and eligibility again. Rebuild the ordered manifest from locked final rows. Compare IDs, keys, labels, stored source hashes and local file identity metadata. This check does not recompute a content digest under the lock.
+3. Lock releases and then tokens in ascending ID order. A live release prevents another issue. Only an owner can replace the latest revoked release for this revision. Check that its archive remains privately readable. Retire superseded grants, promote the attempt by same-directory rename and verify its descriptor identity. Insert the new release and digest-bound grant, change project status and require the audit receipt on the guarded session.
+4. Show the private URL only after confirmed commit. After rollback, remove only a path matching the attempt's open descriptor. If commit is uncertain, withhold the link and reacquire the project lock in a separate unit before checking for the unique ZIP key. Cleanup requires a successful absence check and confirmed end of that unit. Keep committed or unresolved files for inspection. If the grant committed without a usable link, inspect the receipt and use the existing revoke and owner restoration workflow.
+
+An extension requires eligibility, the latest current release, an unchanged active expiry, a readable contained ZIP and one matching outstanding download token. Revocation remains available independently of payment eligibility. Reopening checks the reviewed revision and approval, retires delivery and all outstanding portal grants, advances the round and records its receipt atomically. Prior releases, approvals and committed archives remain intact.
+
+### Download ordering
+
+Verify the source and open its handle before claiming an allowance. The conditional release update checks the bound release, project, revision, expiry, revocation, remaining count and transaction token. Lock the grant and session after the release. Commit the increment and transfer-start receipt together before streaming. An unsuccessful claim produces one audited 403. A successful start does not prove receipt by the client. Revocation cannot retract bytes already sent.
+
+### Inspection limits
+
+The statement-level WPCS annotations explain why live locking reads, guarded writes and reconciliation use direct uncached SQL, why local atomic promotion uses rename and why cleanup failure needs a redacted operational log. No ruleset or threshold changed. The lab uses a private PHP-FPM socket and a temporary MariaDB database. The disconnect fixture removes the wpdb handle during query dispatch. MySQL 8 and production host behavior remain unverified. Step 5 still needs per-photo upload compensation and coordination with the project lock. A worker killed between filesystem and database operations may leave a private file that requires reconciliation.
+
+### Local Step 4 evidence
+
+The serial lane and FPM lane passed the 258 existing assertions. The latter also passed 56 transaction checks, including 19 new delivery checks. These tests ran against PHP 8.4.29, WordPress 7.2 and MariaDB 11.8.10. The harness verified a distinct waiting database session for each worker before releasing the barrier.
+
+| Scenario | FPM PID / connection | Result |
+| --- | --- | --- |
+| Concurrent creation | 48587 / 442, 48588 / 445 | One private link, one release, one live grant and one ZIP |
+| File versus ZIP | 48796 / 677, 48795 / 680 | One stream and charge, one audited 403 |
+| Revoke before download | 48795 / 688, 48796 / 691 | No stream or charge after revocation |
+| Concurrent restoration | 48988 / 894, 48989 / 897 | One replacement with prior history intact |
+| Final metadata changed after staging | 49039 / 960, 49040 / 963 | Both stale attempts refused and cleaned up |
+
+A rejected transfer receipt rolled back the allowance. A failed grant insert rolled back the release and removed only its promoted ZIP. Both forced disconnects withheld the URL. Before commit, the absence check permitted cleanup. After commit, the referenced archive remained available for review.
+
+The Studio rulesets reported zero PHPCS errors, 196 warnings and 631 maximum-level PHPStan findings. No new reported finding was added against Step 3 or the original development baseline using the same file, method, identifier, message and occurrence comparison.
 
 ## Reversal
 

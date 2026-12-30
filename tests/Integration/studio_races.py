@@ -38,6 +38,21 @@ php_admin_value[sendmail_path] = /usr/bin/true
     probe = site.root/'wp-content/mu-plugins/race.php'
     probe.write_text(r"""<?php
 if (isset($_SERVER['HTTP_X_RACE'])) {
+    $marker = dirname(ABSPATH).'/commit-mode';
+    if (is_file($marker)) {
+        $mode = file_get_contents($marker);
+        add_filter('query', static function ($sql) use ($mode) {
+            global $wpdb;
+            static $seen = false, $dropped = false;
+            if (!$dropped && (($mode==='before' && $sql==='COMMIT') ||
+                ($mode==='after' && $seen && str_starts_with($sql,'SELECT CONNECTION_ID() =')))) {
+                $dropped = true;
+                $wpdb->close();
+            }
+            if ($sql==='COMMIT') $seen = true;
+            return $sql;
+        });
+    }
     add_action('wp_loaded', static function () {
         global $wpdb;
         $id = $wpdb->get_var('SELECT CONNECTION_ID()');
@@ -114,11 +129,13 @@ def post(site, session, url, data):
     return headers, body
 
 
-def overlap(site, requests, owner=False):
+def overlap(site, requests, owner=False, delivery=False, while_blocked=None):
     """Hold a third connection until MariaDB reports both actual waiters."""
     key = 'ap_owner_'+hashlib.sha256(b'studio:wp_').hexdigest()[:40]
     lock = f"SELECT GET_LOCK('{key}', 1)" if owner else (
         'START TRANSACTION; SELECT id FROM wp_aperture_projects WHERE id=1 FOR UPDATE')
+    if delivery:
+        lock = 'START TRANSACTION; SELECT id FROM wp_aperture_releases WHERE id=1 FOR UPDATE'
     waits = (f"SELECT ID FROM information_schema.PROCESSLIST WHERE STATE='User lock' AND INFO LIKE '%{key}%'"
              if owner else "SELECT trx_mysql_thread_id FROM information_schema.INNODB_TRX "
              "WHERE trx_state='LOCK WAIT'")
@@ -143,6 +160,8 @@ def overlap(site, requests, owner=False):
                     if time.monotonic() > deadline:
                         raise AssertionError(('lock wait missing', n, ids))
                     time.sleep(.18)
+            if while_blocked:
+                while_blocked()
         finally:
             blocker.stdin.close()
             blocker.wait(timeout=5)
@@ -415,3 +434,118 @@ def refund_delivery(site, fpm, owner, url):
         success, _ = post(site, *entry)
         require('payment_recorded' in success['location'] and access()=='approved\t0\t0'
                 and int(site.sql(count))==int(before)+1,'full refund retires delivery atomically')
+
+
+def delivery_request(session, page, action, op=None):
+    forms = html.fromstring(page.content).xpath(f'//form[.//input[@value="{action}"]]')
+    form = next(f for f in forms if not op or f.xpath(f'.//input[@name="op" and @value="{op}"]'))
+    data = {i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')}
+    return session, form.get('action'), data
+
+
+def archives(site):
+    return {p.name for p in (site.tmp/'private/archives/p1').iterdir() if p.suffix in ('.zip','.tmp')}
+
+
+def dual_issue(site, fpm, owner, page, restore=False):
+    request = (delivery_request(owner, page, 'aperture_manage_release', 'restore') if restore
+               else delivery_request(owner, page, 'aperture_release_project'))
+    before = archives(site) if restore else set()
+    last = site.sql('SELECT MAX(id) FROM wp_aperture_audit')
+    with pool(site, fpm):
+        replies = overlap(site, [request, request])
+    winners = [(h,b) for h,b in replies if b'id="client-link"' in b]
+    require(len(winners)==1 and sum('err_blocked' in h.get('location','') for h,_ in replies)==1
+            and site.sql("SELECT COUNT(*) FROM wp_aperture_releases WHERE project_id=1 AND revoked_at IS NULL")=='1'
+            and site.sql("SELECT COUNT(*) FROM wp_aperture_tokens WHERE project_id=1 AND purpose='download' AND revoked_at IS NULL")=='1'
+            and site.sql('SELECT outcome FROM wp_aperture_audit WHERE id>'+last+' ORDER BY id')=='commit\ndeny',
+            ('restore' if restore else 'create')+' race issued one link, release, receipt and live grant')
+    key = site.sql("SELECT zip_rel_path FROM wp_aperture_releases WHERE project_id=1 AND revoked_at IS NULL")
+    require(archives(site)==before|{key.split('/')[-1]},'losing attempt cleaned up its own staged ZIP')
+    headers, body = winners[0]
+    return httpx.Response(200, headers=headers, content=body)
+
+
+def allowance_races(site, fpm, owner, release_page, client, hub):
+    file = delivery_request(client, hub, 'download_file')
+    archive = delivery_request(client, hub, 'download_zip')
+    revoke = delivery_request(owner, release_page, 'aperture_manage_release', 'revoke')
+    counter = 'SELECT download_count FROM wp_aperture_releases WHERE id=1'
+    original = site.sql('SELECT max_downloads FROM wp_aperture_releases WHERE id=1')
+    before = int(site.sql(counter))
+    with pool(site, fpm):
+        site.sql("""DELIMITER //
+CREATE TRIGGER reject_start BEFORE INSERT ON wp_aperture_audit FOR EACH ROW
+BEGIN IF NEW.action_key='portal.download' AND NEW.outcome='commit' THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'; END IF; END//
+""")
+        try:
+            h, b = post(site, *archive)
+            require(h['status'].startswith('403') and b==b'Request denied.' and int(site.sql(counter))==before,
+                    'missing start receipt rolls back the claim before streaming')
+        finally:
+            site.sql('DROP TRIGGER reject_start')
+        site.sql('UPDATE wp_aperture_releases SET max_downloads=download_count+1 WHERE id=1')
+        last = site.sql('SELECT MAX(id) FROM wp_aperture_audit')
+        results = overlap(site, [file,archive], delivery=True)
+        require(sum(b.startswith((b'\xff\xd8', b'PK')) for _,b in results)==1
+                and sum(h.get('status','').startswith('403') and b==b'Request denied.' for h,b in results)==1
+                and int(site.sql(counter))==before+1
+                and site.sql('SELECT outcome FROM wp_aperture_audit WHERE id>'+last+' ORDER BY id')=='commit\ndeny',
+                'file and ZIP compete for last slot, one stream and one audited 403')
+        site.sql(f'UPDATE wp_aperture_releases SET max_downloads=GREATEST({int(original)},download_count+1) WHERE id=1')
+        last = site.sql('SELECT MAX(id) FROM wp_aperture_audit')
+        results = overlap(site, [revoke,archive], delivery=True)
+        h, b = results[1]
+        require('release_revoked' in results[0][0].get('location','') and h['status'].startswith('403')
+                and b==b'Request denied.' and int(site.sql(counter))==before+1
+                and site.sql('SELECT outcome FROM wp_aperture_audit WHERE id>'+last+' ORDER BY id')=='commit\ndeny',
+                'revocation wins against waiting download without another charge')
+
+
+def release_faults(site, fpm, owner, page):
+    request = delivery_request(owner, page, 'aperture_manage_release', 'restore')
+    before = archives(site)
+    count = 'SELECT COUNT(*) FROM wp_aperture_releases WHERE project_id=1'
+    rows = site.sql(count)
+    with pool(site, fpm):
+        def change_final():
+            require(len(archives(site)-before)==2 and all(k.endswith('.tmp') for k in archives(site)-before),
+                    'two private attempts staged before the project lock')
+            site.sql("UPDATE wp_aperture_assets SET display_label='changed.jpg' WHERE project_id=1 AND asset_kind='final'")
+
+        try:
+            refused = overlap(site, [request,request], while_blocked=change_final)
+            require(all('err_blocked' in h.get('location','') for h,_ in refused)
+                    and archives(site)==before and site.sql(count)==rows,
+                    'changed final between ZIP creation and persistence retires both attempts')
+        finally:
+            site.sql("UPDATE wp_aperture_assets SET display_label='final.jpg' WHERE project_id=1 AND asset_kind='final'")
+        site.sql("CREATE TRIGGER reject_grant BEFORE INSERT ON wp_aperture_tokens FOR EACH ROW "
+                 "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'")
+        try:
+            h, b = post(site, *request)
+            require('err_blocked' in h.get('location','') and b'client-link' not in b and archives(site)==before
+                    and site.sql(count)==rows and site.sql('SELECT status FROM wp_aperture_projects WHERE id=1')=='approved',
+                    'grant failure rolls back release and removes only promoted attempt archive')
+        finally:
+            site.sql('DROP TRIGGER reject_grant')
+        # Drop wpdb's handle during COMMIT, then after a real COMMIT.
+        # The first attempt must be absent. The second must keep its unique ZIP.
+        marker = site.tmp/'commit-mode'
+        try:
+            for mode in ('before','after'):
+                marker.write_text(mode)
+                h, b = post(site, *request)
+                require('delivery_uncertain' in h.get('location','') and b'client-link' not in b,
+                        mode+' commit disconnect withholds the URL')
+                if mode=='before':
+                    require(archives(site)==before and site.sql(count)==rows,
+                            'confirmed absence after reconnect permits cleanup')
+                else:
+                    key = site.sql("SELECT zip_rel_path FROM wp_aperture_releases WHERE project_id=1 AND revoked_at IS NULL")
+                    require(key.endswith('.zip') and archives(site)==before|{key.split('/')[-1]}
+                            and int(site.sql(count))==int(rows)+1 and (site.tmp/'private'/key).is_file(),
+                            'committed archive survives lost acknowledgement')
+        finally:
+            marker.unlink(missing_ok=True)
