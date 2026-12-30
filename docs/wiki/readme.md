@@ -41,3 +41,4 @@ Use the [Studio entry point](../../studio/aperture.php), [Studio PHPCS rules](..
 | [0019 Step 5](../adr/0019-private-delivery-addendum.md) | Private link presentation, file identity and download allowances |
 | [0019 Step 6](../adr/0019-local-https-addendum.md) | Project media boundaries, authorization matrix and local HTTPS verification |
 | [0020](../adr/0020-studio-transactions.md) | Owner claims, approvals, financial state, delivery transactions, archive recovery and per-photo cleanup |
+| [0021](../adr/0021-shared-host-fulfillment.md) | Increment 7 design for workstation JPEGs, ZIPs under 12 MiB and manual fulfillment on shared hosting |
