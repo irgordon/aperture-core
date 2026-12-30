@@ -1559,6 +1559,24 @@ final class Admin {
 				<?php if ( ! $approval ) : ?>
 					<p><?php esc_html_e( 'Finals are matched to approved selections after the client confirms approval.', 'aperture-core' ); ?></p>
 				<?php else : ?>
+					<?php if ( 'archived' !== ( $project->status ?? null ) && $approved_ids ) : ?>
+						<section class="ap-final-batch ap-drop" aria-labelledby="ap-batch-title" hidden>
+							<h3 id="ap-batch-title"><?php esc_html_e( 'Match a batch of finals', 'aperture-core' ); ?></h3>
+							<p id="ap-batch-help"><?php esc_html_e( 'Drop edited files here or choose them below. Unique filenames match automatically, ignoring case and extension. Review the pairs before uploading. Choose an existing match explicitly to replace it.', 'aperture-core' ); ?></p>
+							<label>
+								<strong><?php esc_html_e( 'Edited finals', 'aperture-core' ); ?></strong>
+								<input type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff" aria-describedby="ap-batch-help">
+							</label>
+							<span class="ap-batch-limits description"></span>
+							<ol class="ap-queue ap-review"></ol>
+							<div class="ap-batch-footer">
+								<button class="button button-primary" type="button" disabled><?php esc_html_e( 'Upload matched finals', 'aperture-core' ); ?></button>
+								<span role="status"></span>
+							</div>
+							<div class="ap-batch-status" role="status"></div>
+							<ol class="ap-queue ap-batch-progress"></ol>
+						</section>
+					<?php endif; ?>
 					<table class="widefat striped ap-matches">
 						<thead><tr><th><?php esc_html_e( 'Approved Proof', 'aperture-core' ); ?></th><th><?php esc_html_e( 'Matched Final', 'aperture-core' ); ?></th><th><?php esc_html_e( 'Upload Final', 'aperture-core' ); ?></th></tr></thead>
 						<tbody>
@@ -1581,7 +1599,7 @@ final class Admin {
 										?>
 										(#<?php echo (int) $aid_int; ?>)
 									</td>
-									<td>
+									<td data-asset-id="<?php echo is_object( $matched ) ? (int) filter_var( $matched->id ?? null, FILTER_VALIDATE_INT ) : 0; ?>">
 										<?php
 										if ( $matched ) {
 											self::preview_link( $project_id, $matched, $notes );
@@ -2174,6 +2192,7 @@ final class Admin {
 			'pixel_budget' => __( 'Reduce the image dimensions to fit the studio pixel limit.', 'aperture-core' ),
 			'insufficient_memory', 'gd_canvas_failed' => __( 'This image needs more memory than available. Export a smaller copy.', 'aperture-core' ),
 			'disallowed_format', 'tiff_unsupported', 'imagick_failed', 'corrupt_image', 'gd_decode_failed' => __( 'Cannot process this image. Try a fresh JPEG or PNG export.', 'aperture-core' ),
+			'final_changed' => __( 'This proof has a newer final. Refresh the page and review the match.', 'aperture-core' ),
 			'asset_removed' => __( 'This photograph was already removed. Select a new file to upload it again.', 'aperture-core' ),
 			'operation_conflict' => __( 'This upload ID already belongs to another file. Check the gallery before selecting a new file.', 'aperture-core' ),
 			'commit_uncertain', 'receipt_unavailable', 'ingest_failed' => __( 'Save not confirmed. Check and retry this same file.', 'aperture-core' ),
@@ -2191,7 +2210,7 @@ final class Admin {
 				'duplicate_warning' => false,
 				'duplicate_kind'    => null,
 			),
-			$unknown ? 503 : ( in_array( $code, array( 'operation_conflict', 'asset_removed' ), true ) ? 409 : 422 )
+			$unknown ? 503 : ( in_array( $code, array( 'operation_conflict', 'asset_removed', 'final_changed' ), true ) ? 409 : 422 )
 		);
 	}
 
@@ -2451,6 +2470,10 @@ final class Admin {
 			self::redirect_project( $project_id, 'err_invalid' );
 		}
 
+		$expected_final = null;
+		if ( $json && 'final' === $kind && isset( $_POST['expected_final_id'] ) ) {
+			$expected_final = '0' === Security::posted_identifier( 'expected_final_id' ) ? 0 : Security::posted_id( 'expected_final_id' );
+		}
 		if ( 'final' === $kind ) {
 			global $wpdb;
 			$parent_ok = (int) $wpdb->get_var(
@@ -2498,7 +2521,7 @@ final class Admin {
 			}
 			$reconciled = false;
 			try {
-				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id, '', $operation, $reconciled );
+				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id, '', $operation, $reconciled, $expected_final );
 			} catch ( \Throwable ) {
 				$result = new \WP_Error( 'ingest_failed' );
 			}

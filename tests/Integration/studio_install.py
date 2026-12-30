@@ -467,6 +467,36 @@ def portal_matrix(owner, admin, fixture, php):
         denial(b.get(portal),'AUTH-09 erasure terminates verified device B','no_valid_session')
         denial(a.get(portal),'AUTH-09 erasure terminates pending device A','no_valid_session')
 
+def final_match_matrix(owner, url, fixture):
+    """Each batch item posts its selected proof's own form and existing nonce."""
+    page = owner.get(url)
+    check(len(soup(page).xpath('//section[contains(@class,"ap-final-batch")]//input[@multiple]'))==1
+          and soup(page).xpath('//table[contains(@class,"ap-matches")]//td/@data-asset-id')==['0'],
+          'Approved round exposes the batch picker and empty slot alongside the single-file form')
+    def upload(operation, expected, **extra):
+        with fixture.open('rb') as fh:
+            return submit(owner,page,'aperture_upload_assets',
+                          dict(response_format='json', upload_operation=operation, expected_final_id=expected, **extra),
+                          files={'assets[]':('final.jpg',fh,'image/jpeg')}, follow=False)
+    op = '0123abcd0123abcd'
+    denial(upload(op,'0',parent_asset_id='999999'), 'Final match cannot reuse another proof nonce','nonce_invalid')
+    first = upload(op,'0')
+    private_headers(first,'batch final receipt')
+    check(first.status_code==201 and first.json()['asset']['label']=='final.jpg' and
+          site.sql("SELECT parent_asset_id FROM wp_aperture_assets WHERE asset_kind='final'")=='1',
+          'Final stored under the selected approved proof')
+    current = str(first.json()['asset']['id'])
+    check(soup(owner.get(url)).xpath('//table[contains(@class,"ap-matches")]//td/@data-asset-id')==[current],
+          'Match Finals renders the current replacement target')
+    before = state()
+    retry = upload(op,'0')
+    check(retry.status_code==200 and retry.json()['reconciled'] and retry.json()['asset']==first.json()['asset'],
+          'Retry reconciles a saved final before comparing the prior match')
+    stale = upload('0123abcd0123abce','0')
+    check(stale.status_code==409 and stale.json()['code']=='final_changed' and state()==before,
+          'Earlier batch cannot silently replace a final matched in another tab')
+
+
 def queue_matrix(owner, sessions, detail, second, post_url, nonce):
     """Run against the reopened round, after the historical approval checks."""
     from io import BytesIO
@@ -1229,8 +1259,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                 approval_races(site, args.race_fpm, client, r)
             r=submit(client,r,'approve',{'confirm':'1'})
             check(site.sql('SELECT selected_count,total_price_cents FROM wp_aperture_approvals')=='1\t5000','Client approval snapshot and price')
-            r=owner.get(pr+'&tab=finals')
-            with fixture.open('rb') as fh:r=submit(owner,r,'aperture_upload_assets',files={'assets[]':('final.jpg',fh,'image/jpeg')})
+            final_match_matrix(owner,pr+'&tab=finals',fixture)
             check(site.sql("SELECT COUNT(*) FROM wp_aperture_assets WHERE asset_kind='final'")=='1','Match approved proof to final')
             r=owner.get(pr+'&tab=release')
             check(not soup(r).xpath('//input[@value="aperture_release_project"]'),'Release blocked before payment')

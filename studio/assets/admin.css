@@ -544,3 +544,27 @@
 	text-decoration: underline;
 }
 .ap-proof-card:has(.ap-proof-actions input:checked) { outline: 2px solid #b32d2e; }
+
+/* Review proposed matches before the shared upload queue starts. */
+.ap-final-batch { margin: 12px 0 20px; }
+.ap-final-batch h3 { margin: 0; }
+.ap-final-batch input[type=file] { display: block; }
+.ap-batch-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 14px;
+	margin-top: 12px;
+}
+.ap-batch-status:not(:empty) { margin-top: 12px; font-weight: 600; }
+.ap-review li {
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr) auto;
+}
+.ap-review select { width: 100%; max-width: 100%; min-width: 0; }
+.ap-review [data-state=review] .ap-result { color: #854d0e; }
+.ap-review [data-state=ready] .ap-result { color: #006635; }
+.ap-destination { display: block; color: #50575e; font-size: 12px; }
+@media (max-width: 782px) {
+	.ap-review strong { flex-basis: 100%; }
+	.ap-review .ap-result { flex: 1; }
+}
