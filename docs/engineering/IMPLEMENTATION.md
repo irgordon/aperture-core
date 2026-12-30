@@ -39,7 +39,7 @@ Use the Studio plugin directory and its `aperture.php` entry point. Check native
 
 The current uploader processes multipart files independently. Use exact project directories under the private root. Ingestion alone handles `originals/p{id}`. Delivery reads authorized files under `proofs/p{id}`, `finals/p{id}` and `archives/p{id}`. A hard worker termination can leave files for reconciliation. Avoid automatic deletion based only on age or extension.
 
-Before P1.1 resolve material upload and preview constraints on the target host. A future browser preflight should use the lower of the configured Studio limit in bytes and `wp_max_upload_size()`, account for the entire request and preserve server-side validation. The [legacy upload lab](../wiki/UPLOADS.md) uses different budgets and storage controls.
+Before P1.1 resolve material upload and preview constraints on the target host. A future browser preflight should use the lower of the configured Studio limit in bytes and `wp_max_upload_size()`, account for the entire request and preserve server-side validation.
 
 ## 5. Records and schema scope
 
@@ -67,7 +67,7 @@ Run checks on each proposed change and on the exact release candidate. Pin teste
 | Check | What to prove |
 | --- | --- |
 | PHP and frontend | Run the Studio checks above and applicable frontend lint and asset builds. |
-| PHPUnit | Test amounts, grant expiry, transition rules, retry limits and replay behavior without WordPress. |
+| Studio integration | Exercise payment amounts, grant expiry, transitions, retry limits and replay behavior on disposable WordPress sites. |
 | WordPress integration | Use a real transactional database with WordPress in an isolated environment. Exercise the supported minimums and the maintained studio configuration on single-site installations. Test denials, concurrent approval, replays, interrupted transfers, privacy handlers and migrations. |
 | Browser | Use Playwright with owner, default staff, assigned delivery staff and two unrelated client sessions. Test a gallery with multiple pages, interrupted uploads, an expired link, a refund and a reopened approval. |
 | Services | Capture mail in an isolated test mailbox and verify private storage before release. Never use studio secrets or client media in tests. |
@@ -87,11 +87,11 @@ Obtain separate release authorization. Use the Studio entry point and verify the
 
 ### Build
 
-Use the [source license decision](../adr/0005-source-and-documentation.md) and match the license text, WordPress header, Composer metadata and package verifier. Never regenerate a historical release from a newer working tree. Use the original matching source for reproduction.
+Run `python3 scripts/build.py` and `python3 scripts/verify-release.py`. Match the license text, WordPress header, Composer metadata and package verifier. Never regenerate a historical release from a newer working tree. Use the original matching source for reproduction.
 
 1. Verify the release commit, versions, checks, migration plan and changelog. Tag the reviewed source. Build using locked dependencies.
 2. Create `aperture-core-X.Y.Z.zip` containing exactly one top-level `aperture-core/` directory with the entry point, LICENSE, PHP source, required production dependencies, translations, runtime templates and compiled assets. Exclude docs, development tools, test data, credentials, user data and repository metadata.
-3. Test a fresh install and replacement of the previous version. Compute a SHA-256 checksum of the tested ZIP. Attach that ZIP, checksum, requirements, change summary and recovery notes to the release. [GitHub's automatic source archives](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) are separate.
+3. Test a fresh install and every supported upgrade path. Compute a SHA-256 checksum of the tested ZIP. Attach that ZIP, checksum, requirements, change summary and recovery notes to the release. [GitHub's automatic source archives](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) are separate.
 4. For a security fix, identify affected versions, impact, mitigation and the fixed version. Keep private client details out of release materials.
 
 ### Install

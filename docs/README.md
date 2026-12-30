@@ -9,4 +9,4 @@ Start with the [photographer’s guide](wiki/STUDIO-GUIDE.md) or the [maintainer
 | What has been tested? | [Regression instructions](wiki/UNIT-TESTS.md#studio-transaction-races) and [local results and AD-01 host evidence](adr/0020-studio-transactions.md) |
 | What governs future migrations? | [ADR 0018](adr/ADR-0018.md) and the [schema evolution specification](adr/SCHEMA_EVOLUTION_SPEC.md) |
 
-The current nine-table schema remains at 1.0.0. The first proposed upgrade is 1.1.0. Its migration tests are acceptance requirements. Production hosting remains unverified. The [earlier handoff](handoff/Aperture-Studio-Handoff.md) and archived evidence describe their original checkpoints.
+The current nine-table schema remains at 1.0.0. The first proposed upgrade is 1.1.0. Its migration tests are acceptance requirements. Production hosting remains unverified.

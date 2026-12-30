@@ -2,7 +2,7 @@
 
 ## 1. Standards, Structure & Naming
 
-Follow [ADR 0005](../adr/0005-source-and-documentation.md). Write self-explanatory names. Update the [PHP reference](../wiki/SYMBOLS.md) with the code.
+Write self-explanatory names. Update the [PHP reference](../wiki/SYMBOLS.md) with the code.
 
 Use lowercase words separated by underscores for variables, functions and methods. Use capitalized words separated by underscores for class names and uppercase words separated by underscores for constants. Keep PSR-4 filenames consistent with their class names.
 

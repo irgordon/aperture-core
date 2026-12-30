@@ -148,7 +148,7 @@ After a graceful reload of the dedicated PHP-FPM pool, Caddy served the local si
 - Replaying the payment form recorded no second payment. A partial refund set the hold. A subsequent payment invalidated the earlier review. Only the fresh form matching the latest ledger ID cleared the hold.
 - Duplicate issuance produced no second release. The individual JPEG matched the ZIP member. Reopening advanced the revision, retired the release and denied both retries without charging another allowance.
 
-PHP and JavaScript syntax passed. The Studio rules reported zero PHPCS errors, 184 warnings and 628 maximum-level PHPStan findings. Compared with 39b2a84, 39 warnings and 148 findings were removed with zero additions under the file, method, identifier, message and occurrence comparison. All 51 added PHPCS ignore lines in the runtime diff carry inline explanations. The nine-table schema stays at 1.0.0. The schema definition, uninstall handler, roadmap, analysis rules and legacy plugin remain unchanged.
+PHP and JavaScript syntax passed. The Studio rules reported zero PHPCS errors, 184 warnings and 628 maximum-level PHPStan findings. Compared with 39b2a84, 39 warnings and 148 findings were removed with zero additions under the file, method, identifier, message and occurrence comparison. All 51 added PHPCS ignore lines in the runtime diff carry inline explanations. The nine-table schema stays at 1.0.0. The schema definition, uninstall handler, roadmap and analysis rules remain unchanged.
 
 ### AD-01 · Ian Gordon Photography host evidence
 

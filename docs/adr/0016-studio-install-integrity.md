@@ -41,7 +41,7 @@ vendor/bin/phpstan analyse --configuration=docs/engineering/studio-phpstan.neon 
 
 The Studio PHPStan profile sets max, phpVersion 80400, and WordPress stubs. The historical local analysis used the former 80300 target with explicit Studio and stub paths. Local syntax and JavaScript syntax checks are separate. Test runner uses HTTP forms and direct SQL assertions, not browser UI interaction. It uses WordPress activation API with unchanged candidate source files, not dashboard ZIP installation.
 
-The Studio-specific development profiles target PHP 8.4, with maximum PHPStan and the same PHPCS sniffs. Legacy root tooling remains isolated; the hosted Studio CI and Composer alignment belong to stage 04. Test the minimum supported runtime natively and confirm rejection below it.
+The Studio-specific development profiles target PHP 8.4, with maximum PHPStan and the same PHPCS sniffs. Test the minimum supported runtime natively and confirm rejection below it.
 
 ### Historical local evidence (9b6043f, before the PHP floor revision)
 

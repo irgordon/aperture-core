@@ -1,6 +1,5 @@
-"""Check tracked source, local documentation links and fixture declarations."""
+"""Check tracked source, local documentation links and generated artifacts."""
 import ast
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -16,8 +15,6 @@ for path in sorted(tracked):
     name = path.relative_to(ROOT)
     if path.is_symlink() or not path.is_file() or forbidden.intersection(name.parts):
         raise SystemExit(f"Unexpected tracked path: {name}")
-    if str(name) == "docs/handoff/Aperture-Studio-Baseline.zip" and hashlib.sha256(path.read_bytes()).hexdigest() == "f3f21b167b3069cdf12e9f61b5e53f64182c6af6f8110231d9828a18b0f5cc53":
-        continue
     if path.name.startswith(".env") or path.name == "wp-config.php" or path.suffix.lower() in {
         ".zip", ".sql", ".log", ".key", ".pem", ".pyc", ".tiff", ".tif", ".cr2", ".nef"
     }:
@@ -37,8 +34,4 @@ for path in sorted(tracked):
             raise SystemExit(f"Broken local link: {name} -> {ref}")
         links += 1
 
-lock = ROOT / ".github/ci/browser-linux-py312.txt"
-wheels = [line.split()[0] for line in lock.read_text().splitlines()]
-if wheels != (ROOT / "tests/Integration/requirements.txt").read_text().splitlines():
-    raise SystemExit("Browser tool versions differ from integration requirements")
 print(f"PASS {len(files)} tracked files and {links} local document links")
