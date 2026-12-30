@@ -14,6 +14,7 @@ parser=argparse.ArgumentParser(description="Disposable Studio installation and H
 parser.add_argument('--wordpress',type=Path,required=True,help='Official WordPress 7.2 ZIP')
 parser.add_argument('--db-basedir',type=Path,help='Optional MariaDB basedir')
 parser.add_argument('--unsupported-php',type=Path,help='Optional PHP 8.3 executable for negative checks only')
+parser.add_argument('--race-fpm', type=Path, help='Optional PHP-FPM executable for disposable transaction races')
 args=parser.parse_args()
 source=here.parent.parent/'studio'
 def check(condition, label):
@@ -193,6 +194,39 @@ def stored_value(table, row_id, column, value):
         site.sql(f"UPDATE {target} SET {column}=UNHEX('{original}') WHERE id={row_id}")
 
 
+def verify_inventory(root, sql):
+    """Reconcile every private media file before disposable uninstall."""
+    assets = sql('SELECT original_rel_path,derivative_rel_path,sha256_hex,byte_size FROM wp_aperture_assets').splitlines()
+    releases = sql('SELECT zip_rel_path FROM wp_aperture_releases').splitlines()
+    keys = list(releases)
+    for row in assets:
+        original, derivative, _, _ = row.split('\t')
+        keys.extend((original, derivative))
+    actual = set()
+    for category in ('originals', 'proofs', 'finals', 'archives'):
+        folder = root/category
+        if folder.is_symlink() or not folder.is_dir():
+            raise AssertionError('Missing or linked storage category')
+        for path in folder.rglob('*'):
+            if path.is_symlink() or path.name.endswith('.tmp'):
+                raise AssertionError('Linked entry or staging residue')
+            if not path.is_dir():
+                if not path.is_file() or path.stat().st_nlink != 1:
+                    raise AssertionError('Unexpected private file type')
+                actual.add(str(path.relative_to(root)))
+    if len(keys) != len(actual) or set(keys) != actual:
+        raise AssertionError(('Private inventory mismatch', len(keys), len(actual), len(actual-set(keys))))
+    for row in assets:
+        original, derivative, digest, size = row.split('\t')
+        if hashlib.sha256((root/original).read_bytes()).hexdigest() != digest or (root/derivative).stat().st_size != int(size):
+            raise AssertionError('Original hash or derivative size mismatch')
+    for key in releases:
+        with ZipFile(root/key) as archive:
+            if not archive.namelist() or archive.testzip() is not None:
+                raise AssertionError('Invalid release ZIP')
+    return f'Private inventory matches {len(assets)} assets, {len(releases)} releases and {len(actual)} files with no temporary or orphan files'
+
+
 def delivery_paths(download, page, final_id):
     root = site.tmp/'private'
     manifest = json.loads(bytes.fromhex(site.sql('SELECT HEX(manifest_json) FROM wp_aperture_releases WHERE id=1')))
@@ -217,13 +251,14 @@ def delivery_paths(download, page, final_id):
                 rejected('download_file','manifest and asset disagree','manifest_mismatch')
             with stored_value('assets',final_id,'derivative_rel_path',key):
                 rejected('download_file','matching asset and manifest in '+str(Path(key).parent))
-
+        target.unlink()
     for key in ('archives/p2/foreign.zip','archives/p10/prefix.zip','finals/p1/wrong.zip'):
         target = root/key
         target.parent.mkdir(parents=True,exist_ok=True)
         target.write_bytes(b'synthetic private archive')
         with stored_value('releases',1,'zip_rel_path',key):
             rejected('download_zip','archive in '+str(Path(key).parent))
+        target.unlink()
 
 
 def grant_matrix(invited, invite, link, proof_url):
@@ -561,7 +596,11 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     deny(staff,detail,'assignment_denied',method='READ')
     deny(staff,'upload_assets','assignment_denied',project_id=2,asset_kind='proof',_wpnonce=proof_nonce)
     verify(snapshot,'AUTH-02 unassignment invalidates access even with a valid nonce')
-    restored = submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
+    if args.race_fpm:
+        from studio_races import dual_issue
+        restored = dual_issue(site, args.race_fpm, owner, owner.get(detail+'&tab=release'), True)
+    else:
+        restored = submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
     fresh = issued_link(owner,restored,detail+'&tab=release','restoration')
     check(fresh!=old[1] and owner.get(fresh).status_code==200,'AUTH-22 restored grant opens a new landing')
     check(site.sql("SELECT COUNT(*),SUM(revoked_at IS NULL) FROM wp_aperture_releases WHERE project_id=1") == '2\t1',
@@ -579,9 +618,33 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
            {'entry_type':'refund_partial','amount':'1.00','reason':'Test hold'})
     hold = 'SELECT partial_refund_hold FROM wp_aperture_projects WHERE id=1'
     check(site.sql(hold) == '1','AUTH-01 partial refund creates hold')
+    if args.race_fpm:
+        from studio_races import require
+        held_expiry = site.sql(expiry)
+        delivery = device()
+        hub = submit(delivery, delivery.get(fresh), 'continue')
+        download = submit(delivery, hub, 'download_zip')
+        require(download.headers.get('content-type')=='application/zip',
+                'existing ZIP remains downloadable during a partial hold')
+        submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',{'extend_days':'2'},op='extend')
+        require(site.sql(expiry)==held_expiry, 'extension blocked during partial hold')
     submit(owner,owner.get(payment_url),'aperture_clear_hold')
     check(site.sql(hold) == '0','AUTH-01 owner clears the hold')
-    submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
+    if args.race_fpm:
+        from studio_races import refund_delivery
+        refund_delivery(site, args.race_fpm, owner, payment_url)
+        require(submit(delivery, hub, 'download_zip', follow=False).status_code==403,
+                'full refund immediately denies existing delivery session')
+        delivery.close()
+        # Re-establish live delivery for the unchanged reopen regression.
+        submit(owner,owner.get(payment_url),'aperture_record_payment',{'amount':'50.00','reason':'Fixture resettled'})
+        from studio_races import release_faults
+        release_faults(site, args.race_fpm, owner, owner.get(detail+'&tab=release'))
+        require(bool(site.sql(expiry)), 'reopen fixture has an active release')
+        from studio_races import upload_faults
+        upload_faults(site, args.race_fpm, owner, detail, fixture)
+    else:
+        submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
     check(site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1') == '2'
           and site.sql(expiry) == '', 'AUTH-01 owner reopens proofing and retires the previous release')
     for session in sessions.values():
@@ -705,6 +768,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         # The offline fixture blocks WordPress.org. Avoid unrelated update
         # warnings sending output before the first admin-post status header.
         php("require 'wp-load.php';foreach(array('update_core','update_plugins','update_themes') as $key){set_site_transient($key,(object)array('last_checked'=>time(),'version_checked'=>get_bloginfo('version')));}")
+        if args.race_fpm:
+            from studio_races import transaction_faults
+            transaction_faults(site, php)
         with site.web():
             portal = site.base + '/?aperture=portal'
             post_url = site.base + '/wp-admin/admin-post.php'
@@ -808,6 +874,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                     }
                 });""")
             claim_page = owner.get(admin+'aperture-setup&step=1')
+            if args.race_fpm:
+                from studio_races import owner_race
+                owner_race(site, args.race_fpm, php, pw, admin, post_url)
             fixture_hook.unlink()
             claim_nonce = soup(claim_page).xpath('//input[@name="fixture_claim"]/@value')[0]
             claimed = owner.post(post_url,headers={'Origin':site.base},follow_redirects=False,
@@ -873,6 +942,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                 with stored_value('assets',1,'derivative_rel_path',key):
                     denial(client.get(proof.get('src')),'AUTH-05/18 proof rejects '+str(Path(key).parent),
                            'storage_containment_denied',404)
+            foreign_proof.unlink()
             proof_response=client.get(proof.get('src'))
             private_headers(proof_response,'proof')
             check(proof_response.headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
@@ -888,6 +958,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                                  data={**payload,'selected':'1','comment':'Header submission'},follow_redirects=False)
             check(response.status_code==302 and site.sql('SELECT client_comment FROM wp_aperture_selections')=='Header submission',
                   'AUTH-12 valid header authorizes comment with same-origin POST')
+            if args.race_fpm:
+                from studio_races import approval_races
+                approval_races(site, args.race_fpm, client, r)
             r=submit(client,r,'approve',{'confirm':'1'})
             check(site.sql('SELECT selected_count,total_price_cents FROM wp_aperture_approvals')=='1\t5000','Client approval snapshot and price')
             r=owner.get(pr+'&tab=finals')
@@ -895,6 +968,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(site.sql("SELECT COUNT(*) FROM wp_aperture_assets WHERE asset_kind='final'")=='1','Match approved proof to final')
             r=owner.get(pr+'&tab=release')
             check(not soup(r).xpath('//input[@value="aperture_release_project"]'),'Release blocked before payment')
+            if args.race_fpm:
+                from studio_races import financial_races
+                financial_races(site, args.race_fpm, owner, pr+'&tab=payments')
             r=owner.get(pr+'&tab=payments')
             r=submit(owner,r,'aperture_record_payment',{'amount':'50.00','reason':'Fixture payment'})
             check(site.sql('SELECT amount_cents FROM wp_aperture_payments')=='5000','Record manual payment')
@@ -915,6 +991,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                     submit(owner,r,'aperture_release_project',follow=False)
                     check(site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0' and not (root/'archives').exists(),
                           'AUTH-18 ZIP source rejects '+str(Path(key).parent)+' before archive creation')
+            foreign_final.unlink()
             saved = final_path.with_suffix('.saved')
             final_path.rename(saved)
             try:
@@ -947,7 +1024,14 @@ foreach (array(array(0,'archives'),array(-1,'archives'),array(1,'unknown'),array
 echo 'denied';"""
             check(php(bad_scope)=='denied' and not archives.exists() and not (root/'unknown').exists(),
                   'AUTH-18 invalid project and category refused before directory creation')
-            r=submit(owner,r,'aperture_release_project',follow=False)
+            original = site.sql("SELECT original_rel_path FROM wp_aperture_assets WHERE project_id=1 AND asset_kind='proof' LIMIT 1")
+            check((root/original).is_file() and php(r"require 'wp-load.php'; echo is_null(\ApertureCore\Media::open_private_file(1,'originals','"
+                  +original+"')) ? 'denied' : 'accepted';")=='denied', 'AUTH-18 delivery opener rejects an existing private original')
+            if args.race_fpm:
+                from studio_races import dual_issue
+                r=dual_issue(site,args.race_fpm,owner,r)
+            else:
+                r=submit(owner,r,'aperture_release_project',follow=False)
             check(site.sql('SELECT status FROM wp_aperture_projects')=='released','Gallery released')
             grant=issued_link(owner,r,pr+'&tab=release','delivery')
             check(bool(grant),'Download link produced')
@@ -965,8 +1049,12 @@ echo 'denied';"""
                   == ['file_transfer_started','zip_transfer_started']
                   and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='2',
                   'Only started file and ZIP transfers charge an allowance and record a start')
-            r=owner.get(pr+'&tab=release')
-            r=submit(owner,r,'aperture_manage_release',op='revoke')
+            if args.race_fpm:
+                from studio_races import allowance_races
+                allowance_races(site,args.race_fpm,owner,owner.get(pr+'&tab=release'),client,r)
+            else:
+                r=owner.get(pr+'&tab=release')
+                r=submit(owner,r,'aperture_manage_release',op='revoke')
             check(bool(site.sql('SELECT revoked_at FROM wp_aperture_releases')),'Revoke release')
             r=client.get(site.base+'/?aperture=portal')
             check(r.status_code==403 and 'download_zip' not in r.text,'Revoked session cannot access ZIP form')
@@ -980,6 +1068,7 @@ echo 'denied';"""
         php("require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/plugin.php';deactivate_plugins('aperture-core/aperture.php');")
         check(php(activation)=='ACTIVE','Repeat activation succeeds')
         check(studio_rows()==prior,'Repeat activation preserves populated business records')
+        print('PASS', verify_inventory(site.tmp/'private', site.sql), flush=True)
         # Exercise purge only on the disposable site, after the full lifecycle.
         site.sql("INSERT INTO wp_options (option_name,option_value,autoload) VALUES ('aperture_core_confirm_uninstall_purge','yes','no')")
         site.sql("REVOKE DROP ON studio.* FROM 'fixture'@'127.0.0.1'",False)

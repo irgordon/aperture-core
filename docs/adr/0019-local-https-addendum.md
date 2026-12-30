@@ -1,6 +1,6 @@
 # ADR 0019 addendum · Project media boundaries and local HTTPS
 
-December 29, 2026 · P0.02 Step 6 · For PR 02 review
+December 29, 2026 · P0.02 Step 6 · Integrated in [PR #17](https://github.com/irgordon/aperture-core/pull/17) at `39b2a84`
 
 ## Decision
 

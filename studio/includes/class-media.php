@@ -101,7 +101,7 @@ final class Media {
 		$deriv_folder   = 'proof' === $kind ? 'proofs' : 'finals';
 		$derivative_key = sprintf( '%s/p%d/%s.%s', $deriv_folder, $project_id, bin2hex( random_bytes( 16 ) ), $deriv_ext );
 
-		$orig_dest  = Security::resolve_contained_path( $orig_key, false );
+		$orig_dest  = self::original_path( $project_id, $orig_key, false );
 		$deriv_dest = Security::resolve_project_path( $project_id, $deriv_folder, $derivative_key, false );
 		if ( is_wp_error( $orig_dest ) ) {
 			return $orig_dest;
@@ -110,67 +110,263 @@ final class Media {
 			return $deriv_dest;
 		}
 
-		$watermark = 'proof' === $kind ? (string) $settings['watermark_text'] : '';
-		$rendered  = self::render_clean_derivative( $tmp_name, $mime, $deriv_dest, 'proof' === $kind, $watermark );
-		if ( is_wp_error( $rendered ) ) {
-			@unlink( $deriv_dest );
-			return $rendered;
-		}
-
-		if ( ! @move_uploaded_file( $tmp_name, $orig_dest ) ) {
-			@unlink( $deriv_dest );
-			return new \WP_Error( 'store_failed', __( 'Could not commit private original file.', 'aperture-core' ) );
-		}
-		@chmod( $orig_dest, 0640 );
-		@chmod( $deriv_dest, 0640 );
-
 		$raw_label = sanitize_file_name( (string) ( $file['name'] ?? ( 'image.' . $ext ) ) );
 		$label     = substr( '' !== $raw_label ? $raw_label : ( 'image.' . $ext ), 0, 180 );
+		$actor     = 'user:' . get_current_user_id();
+		$is_proof  = 'proof' === $kind;
+		$output    = $is_proof ? 'image/jpeg' : $mime;
+		$keep      = false;
+		$original  = false;
+		$copy      = false;
+		try {
+			// Exclusive keys are private and undiscoverable until their row commits.
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- Local upload streams require native descriptors and redacted open failures.
+			$original = @fopen( $orig_dest, 'x+b' );
+			if ( false === $original || ! chmod( $orig_dest, 0640 ) ) {
+				return new \WP_Error( 'store_failed' );
+			}
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- Local upload streams require native descriptors and redacted open failures.
+			$source = @fopen( $tmp_name, 'rb' );
+			if ( false === $source ) {
+				return new \WP_Error( 'store_failed' );
+			}
+			try {
+				if ( stream_copy_to_stream( $source, $original ) !== $byte_size || ! fsync( $original ) || hash_file( 'sha256', $orig_dest ) !== $sha256 ) {
+					return new \WP_Error( 'store_failed' );
+				}
+			} finally {
+				fclose( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the local upload descriptor.
+			}
 
-		global $wpdb;
-		$ok = $wpdb->insert(
-			Schema::table( 'assets' ),
-			array(
-				'project_id'          => $project_id,
-				'asset_kind'          => $kind,
-				'parent_asset_id'     => $parent_asset_id,
-				'proofing_revision'   => $revision,
-				'display_label'       => $label,
-				'mime_type'           => 'proof' === $kind ? 'image/jpeg' : $mime,
-				'original_rel_path'   => $orig_key,
-				'derivative_rel_path' => $derivative_key,
-				'byte_size'           => (int) filesize( $deriv_dest ),
-				'sha256_hex'          => $sha256,
-				'width'               => $width,
-				'height'              => $height,
-				'created_at'          => Security::utc_now(),
-			),
-			array( '%d', '%s', '%d', '%d', '%s', '%s', '%s', '%s', '%d', '%s', '%d', '%d', '%s' )
-		);
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- Local upload streams require native descriptors and redacted open failures.
+			$copy = @fopen( $deriv_dest, 'x+b' );
+			if ( false === $copy || ! chmod( $deriv_dest, 0640 ) ) {
+				return new \WP_Error( 'store_failed' );
+			}
+			$rendered = self::render_clean_derivative( $tmp_name, $mime, $copy, $is_proof, $is_proof ? (string) $settings['watermark_text'] : '' );
+			if ( is_wp_error( $rendered ) ) {
+				return $rendered;
+			}
+			$size = ftell( $copy );
+			if ( false === $size || $size < 1 || ! fsync( $copy ) ) {
+				return new \WP_Error( 'derivative_invalid' );
+			}
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid output must not expose the private path in a warning.
+			$metadata = @getimagesize( $deriv_dest );
+			if ( false === $metadata || $metadata['mime'] !== $output ) {
+				return new \WP_Error( 'derivative_invalid' );
+			}
+			// GD may return true on a short write. Require the encoder's end marker.
+			$end = match ( $output ) {
+				'image/jpeg' => "\xff\xd9",
+				'image/png'  => "IEND\xae\x42\x60\x82",
+				default      => '',
+			};
+			if ( '' !== $end && ( 0 !== fseek( $copy, -strlen( $end ), SEEK_END ) || stream_get_contents( $copy ) !== $end ) ) {
+				return new \WP_Error( 'derivative_truncated' );
+			}
 
-		if ( 1 !== $ok ) {
-			@unlink( $orig_dest );
-			@unlink( $deriv_dest );
-			return new \WP_Error( 'db_insert_failed', __( 'Failed to catalog validated asset.', 'aperture-core' ) );
+			$id      = 0;
+			$outcome = Security::transaction(
+				static function ( string $token ) use ( $project_id, $revision, $kind, $parent_asset_id, $label, $output, $orig_key, $derivative_key, $size, $sha256, $width, $height, $actor, $original, $copy, $deriv_folder, $byte_size, &$id ): bool {
+					/**
+					 * WordPress connection.
+					 *
+					 * @var \wpdb $wpdb
+					 */
+					global $wpdb;
+					if ( ! self::accepts_upload( $project_id, $revision, $kind, $parent_asset_id )
+						|| null === self::owned_file( $project_id, 'originals', $orig_key, $original, $byte_size )
+						|| null === self::owned_file( $project_id, $deriv_folder, $derivative_key, $copy, $size ) ) {
+						return false;
+					}
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Guard the catalog insert against connection replay.
+					$written = $wpdb->query(
+						$wpdb->prepare(
+							'INSERT INTO %i (project_id, asset_kind, parent_asset_id, proofing_revision, display_label, mime_type, original_rel_path, derivative_rel_path, byte_size, sha256_hex, width, height, created_at)
+							SELECT %d, %s, %d, %d, %s, %s, %s, %s, %d, %s, %d, %d, %s FROM DUAL WHERE @ap_tx_token = %s',
+							Schema::table( 'assets' ),
+							$project_id,
+							$kind,
+							$parent_asset_id,
+							$revision,
+							$label,
+							$output,
+							$orig_key,
+							$derivative_key,
+							$size,
+							$sha256,
+							$width,
+							$height,
+							Security::utc_now(),
+							$token
+						) ?? ''
+					);
+					$id      = (int) $wpdb->insert_id;
+					return 1 === $written && Security::statement_ok() && $id > 0 && Security::audit( $actor, 'asset.upload', 'asset:' . $id, 'commit', $kind, $token );
+				}
+			);
+			if ( Security::COMMITTED === $outcome ) {
+				$keep = true;
+				return $id;
+			}
+			if ( Security::UNCERTAIN === $outcome ) {
+				$keep = true;
+				$keep = ! self::upload_unreferenced( $project_id, $orig_key, $derivative_key );
+				return new \WP_Error( 'commit_uncertain' );
+			}
+			return new \WP_Error( 'upload_rolled_back' );
+		} finally {
+			self::finish_upload_file( $project_id, $deriv_folder, $derivative_key, $copy, $keep );
+			self::finish_upload_file( $project_id, 'originals', $orig_key, $original, $keep );
 		}
+	}
 
-		return (int) $wpdb->insert_id;
+	/**
+	 * Check the current round after acquiring the project lock.
+	 *
+	 * @param int    $project_id Project receiving the photograph.
+	 * @param int    $revision   Round bound to the upload form.
+	 * @param string $kind       Proof or final.
+	 * @param int    $parent_id     Selected proof for a final.
+	 */
+	private static function accepts_upload( int $project_id, int $revision, string $kind, int $parent_id ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize against reassignment, approval and reopening.
+		$project = $wpdb->get_row( $wpdb->prepare( 'SELECT status, assigned_staff_id FROM %i WHERE id = %d AND proofing_revision = %d FOR UPDATE', Schema::table( 'projects' ), $project_id, $revision ) );
+		if ( ! Security::statement_ok() || ! $project instanceof \stdClass || ! Security::can_access_project( $project ) ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Freeze current approval membership before locking the proof.
+		$approval = $wpdb->get_row( $wpdb->prepare( 'SELECT selected_asset_ids_json, selected_count FROM %i WHERE project_id = %d AND proofing_revision = %d FOR UPDATE', Schema::table( 'approvals' ), $project_id, $revision ) );
+		if ( ! Security::statement_ok() ) {
+			return false;
+		}
+		if ( 'proof' === $kind ) {
+			return 0 === $parent_id && null === $approval && in_array( $project->status, array( 'draft', 'proofing' ), true );
+		}
+		$json = $approval->selected_asset_ids_json ?? null;
+		$ids  = is_string( $json ) ? json_decode( $json, true ) : null;
+		if ( ! in_array( $project->status, array( 'approved', 'released' ), true ) || ! is_array( $ids ) || ! array_is_list( $ids )
+			|| count( $ids ) !== filter_var( $approval->selected_count ?? null, FILTER_VALIDATE_INT ) || ! in_array( $parent_id, $ids, true ) ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verify the selected parent under the same lock.
+		$proof = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM %i WHERE id = %d AND project_id = %d AND proofing_revision = %d AND asset_kind = 'proof' FOR UPDATE", Schema::table( 'assets' ), $parent_id, $project_id, $revision ) );
+		return Security::statement_ok() && (string) $parent_id === $proof;
+	}
+
+	/**
+	 * Wait out the original transaction before checking both generated keys.
+	 *
+	 * @param int    $project_id Project barrier.
+	 * @param string $original   Original key.
+	 * @param string $derivative Derivative key.
+	 */
+	private static function upload_unreferenced( int $project_id, string $original, string $derivative ): bool {
+		return Security::COMMITTED === Security::transaction(
+			static function () use ( $project_id, $original, $derivative ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Observe the project only after the original writer has finished.
+				$id = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE id = %d FOR UPDATE', Schema::table( 'projects' ), $project_id ) );
+				if ( (string) $project_id !== $id || ! Security::statement_ok() ) {
+					return false;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Only a verified absence permits removal.
+				$count = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE project_id = %d AND (original_rel_path = %s OR derivative_rel_path = %s)', Schema::table( 'assets' ), $project_id, $original, $derivative ) );
+				return '0' === $count && Security::statement_ok();
+			}
+		);
+	}
+
+	/**
+	 * Keep originals private to ingestion and outside the delivery allowlist.
+	 *
+	 * @param int    $project_id Project owning the upload.
+	 * @param string $key        Original storage key.
+	 * @param bool   $must_exist Require a regular file after creation.
+	 */
+	private static function original_path( int $project_id, string $key, bool $must_exist = true ): string|\WP_Error {
+		if ( $project_id < 1 || dirname( $key ) !== 'originals/p' . $project_id ) {
+			return new \WP_Error( 'storage_containment_denied' );
+		}
+		return Security::resolve_contained_path( $key, $must_exist );
+	}
+
+	/**
+	 * Match the exclusively created descriptor even for a zero-byte failed write.
+	 *
+	 * @param int      $project_id Project owning the attempt.
+	 * @param string   $category   Storage category.
+	 * @param string   $key        Attempt key.
+	 * @param resource $handle     Pinned file.
+	 * @param int|null $size       Expected length on commit.
+	 */
+	private static function owned_file( int $project_id, string $category, string $key, $handle, ?int $size = null ): ?string {
+		$path = 'originals' === $category ? self::original_path( $project_id, $key ) : Security::resolve_project_path( $project_id, $category, $key );
+		if ( ! is_string( $path ) ) {
+			return null;
+		}
+		$stat = lstat( $path );
+		$held = fstat( $handle );
+		return false !== $stat && false !== $held && 0100000 === ( $stat['mode'] & 0170000 ) && 1 === $stat['nlink']
+			&& $stat['dev'] === $held['dev'] && $stat['ino'] === $held['ino'] && ( null === $size || $size === $stat['size'] ) ? $path : null;
+	}
+
+	/**
+	 * Remove only a failed attempt's own file while its descriptor remains open.
+	 *
+	 * @param int            $project_id Project owning the attempt.
+	 * @param string         $category   Storage category.
+	 * @param string         $key        Attempt key.
+	 * @param resource|false $handle     Exclusive handle if creation succeeded.
+	 * @param bool           $keep       Preserve committed or unresolved files.
+	 */
+	private static function finish_upload_file( int $project_id, string $category, string $key, $handle, bool $keep ): void {
+		if ( false === $handle ) {
+			return;
+		}
+		$removed = false;
+		try {
+			if ( ! $keep ) {
+				$path = self::owned_file( $project_id, $category, $key, $handle );
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.PHP.NoSilencedErrors.Discouraged -- A filter must not redirect removal away from the verified inode. Redact private paths.
+				$removed = null !== $path && @unlink( $path );
+			}
+		} catch ( \Throwable ) {
+			$removed = false;
+		} finally {
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the local upload descriptor.
+		}
+		if ( ! $keep && ! $removed ) {
+			error_log( 'Aperture: private upload cleanup requires review.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fixed diagnostic without private keys.
+		}
 	}
 
 	/**
 	 * Re-encode onto a clean canvas to strip all EXIF/GPS/device metadata (PR-2) and watermark proofs.
 	 *
-	 * @param string $src_path       Source image path.
-	 * @param string $mime           Detected MIME type.
-	 * @param string $dest_path      Destination path for the derivative.
-	 * @param bool   $is_proof       Whether this derivative is a watermarked proof.
-	 * @param string $watermark_text Watermark text for proofs ('' for the default label).
+	 * @param string   $src_path       Source image path.
+	 * @param string   $mime           Detected MIME type.
+	 * @param resource $destination Exclusive derivative stream.
+	 * @param bool     $is_proof       Whether this derivative is a watermarked proof.
+	 * @param string   $watermark_text Watermark text for proofs ('' for the default label).
 	 * @return true|\WP_Error True on success, or an error.
 	 */
 	private static function render_clean_derivative(
 		string $src_path,
 		string $mime,
-		string $dest_path,
+		$destination,
 		bool $is_proof,
 		string $watermark_text
 	): true|\WP_Error {
@@ -189,9 +385,9 @@ final class Media {
 					$img->setImageFormat( 'jpeg' );
 					$img->setImageCompressionQuality( 84 );
 				}
-				$img->writeImage( $dest_path );
+				$saved = $img->writeImageFile( $destination );
 				$img->clear();
-				return true;
+				return $saved ? true : new \WP_Error( 'imagick_failed' );
 			} catch ( \Throwable ) {
 				return new \WP_Error( 'imagick_failed', __( 'Failed to process TIFF image safely.', 'aperture-core' ) );
 			}
@@ -238,11 +434,11 @@ final class Media {
 
 		if ( $is_proof ) {
 			self::apply_gd_watermark( $canvas, $target_w, $target_h, '' !== $watermark_text ? $watermark_text : 'STUDIO PROOF' );
-			$saved = imagejpeg( $canvas, $dest_path, 84 );
+			$saved = imagejpeg( $canvas, $destination, 84 );
 		} elseif ( 'image/png' === $mime ) {
-			$saved = imagepng( $canvas, $dest_path, 6 );
+			$saved = imagepng( $canvas, $destination, 6 );
 		} else {
-			$saved = imagejpeg( $canvas, $dest_path, 92 );
+			$saved = imagejpeg( $canvas, $destination, 92 );
 		}
 
 		unset( $canvas );
@@ -298,9 +494,9 @@ final class Media {
 	 * @param int                $project_id   Project the release belongs to.
 	 * @param int                $revision     Proofing revision number.
 	 * @param array<int, object> $final_assets Final asset rows to package.
-	 * @return string|\WP_Error Relative ZIP storage key, or an error.
+	 * @return array{key:string,handle:\SplFileObject}|\WP_Error Pinned, private staging file.
 	 */
-	public static function build_release_zip( int $project_id, int $revision, array $final_assets ): string|\WP_Error {
+	public static function build_release_zip( int $project_id, int $revision, array $final_assets ): array|\WP_Error {
 		if ( array() === $final_assets ) {
 			return new \WP_Error( 'empty_release', __( 'No matched final images available to package.', 'aperture-core' ) );
 		}
@@ -335,7 +531,7 @@ final class Media {
 			);
 		}
 
-		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.zip', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
+		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.tmp', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
 		$zip_dest = Security::resolve_project_path( $project_id, 'archives', $zip_rel, false );
 		if ( is_wp_error( $zip_dest ) ) {
 			return $zip_dest;
@@ -346,24 +542,72 @@ final class Media {
 			return new \WP_Error( 'zip_open_failed', __( 'Could not create private ZIP archive.', 'aperture-core' ) );
 		}
 
-		foreach ( $entries as $item ) {
-			$file = $item['file'];
-			$data = $file['handle']->fread( $file['size'] );
-			if ( false === $data || strlen( $data ) !== $file['size'] || ! $zip->addFromString( $item['name'], $data ) ) {
-				$zip->unchangeAll();
-				$zip->close();
-				return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+		try {
+			foreach ( $entries as $item ) {
+				$file = $item['file'];
+				$data = $file['handle']->fread( $file['size'] );
+				if ( false === $data || strlen( $data ) !== $file['size'] || ! $zip->addFromString( $item['name'], $data ) ) {
+					$zip->unchangeAll();
+					return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+				}
+				unset( $data );
 			}
-			unset( $data );
+			if ( $zip->close() && @chmod( $zip_dest, 0640 ) ) {
+				$staged = self::open_private_file( $project_id, 'archives', $zip_rel );
+				if ( null !== $staged ) {
+					return array(
+						'key'    => $zip_rel,
+						'handle' => $staged['handle'],
+					);
+				}
+			}
+		} catch ( \Throwable ) {
+			return new \WP_Error( 'zip_entry_failed', __( 'Could not package the final image.', 'aperture-core' ) );
+		} finally {
+			unset( $zip );
+			if ( ! isset( $staged ) && Security::resolve_project_path( $project_id, 'archives', $zip_rel ) === $zip_dest ) {
+				wp_delete_file( $zip_dest );
+			}
 		}
+		return new \WP_Error( 'zip_close_failed', __( 'Failed finalizing gallery ZIP archive.', 'aperture-core' ) );
+	}
 
-		if ( ! $zip->close() ) {
-			@unlink( $zip_dest );
-			return new \WP_Error( 'zip_close_failed', __( 'Failed finalizing gallery ZIP archive.', 'aperture-core' ) );
+	/**
+	 * Reject a replaced or linked staging file before promotion or cleanup.
+	 *
+	 * @param int            $project_id Project owning the attempt.
+	 * @param string         $key        Current archive key.
+	 * @param \SplFileObject $handle     Descriptor pinned after ZIP close.
+	 */
+	public static function archive_path( int $project_id, string $key, \SplFileObject $handle ): ?string {
+		$path = Security::resolve_project_path( $project_id, 'archives', $key );
+		if ( ! is_string( $path ) ) {
+			return null;
 		}
-		@chmod( $zip_dest, 0640 );
+		$stat = lstat( $path );
+		$held = $handle->fstat();
+		return false !== $stat && 1 === $stat['nlink'] && $stat['dev'] === $held['dev'] && $stat['ino'] === $held['ino'] && $stat['size'] > 0 ? $path : null;
+	}
 
-		return $zip_rel;
+	/**
+	 * Promote in the same private directory and verify the original descriptor.
+	 *
+	 * @param int            $project_id Project owning the attempt.
+	 * @param string         $key        Updated immediately after promotion.
+	 * @param \SplFileObject $handle     Descriptor pinned after ZIP close.
+	 */
+	public static function promote_archive( int $project_id, string &$key, \SplFileObject $handle ): bool {
+		$source = self::archive_path( $project_id, $key, $handle );
+		$final  = substr( $key, 0, -4 ) . '.zip';
+		$target = Security::resolve_project_path( $project_id, 'archives', $final, false );
+		if ( null === $source || ! str_ends_with( $key, '.tmp' ) || ! is_string( $target ) || dirname( $source ) !== dirname( $target ) ) {
+			return false;
+		}
+		if ( ! rename( $source, $target ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Same-directory atomic promotion requires a local rename.
+			return false;
+		}
+		$key = $final;
+		return self::archive_path( $project_id, $key, $handle ) === $target;
 	}
 
 	/**

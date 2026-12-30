@@ -1,6 +1,6 @@
 # ADR 0019 · Studio request and administrator authorization
 
-December 29, 2026 · P0.02 Steps 1 and 2 · Implemented locally, pending review
+December 29, 2026 · P0.02 Steps 1 and 2 · Integrated with the subsequent addenda in [PR #17](https://github.com/irgordon/aperture-core/pull/17) at `39b2a84`.
 
 ## Decision
 
@@ -14,7 +14,7 @@ Require positive evidence of same origin for portal and authenticated Studio for
 
 ### Administrator actions
 
-Every authenticated callback starts with a fixed action name. The shared guard requires secure transport, POST, request provenance, login and the action's authority. Only then read identifiers needed to verify the submitted WordPress nonce. Load the project after verification. Do not infer authority from a submitted user ID, the action text in the URL or an earlier form render.
+Every authenticated callback starts with a fixed action name. The shared guard requires secure transport, POST, request provenance, login and the action's authority. Only then read identifiers needed to verify the submitted WordPress nonce. For revision-bound uploads, [ADR 0020](0020-studio-transactions.md) also requires a scoped project read to derive the nonce action before verification and a locked access check before persistence. Do not infer authority from a submitted user ID, the action text in the URL or an earlier form render.
 
 | Actions | Required authority |
 | --- | --- |

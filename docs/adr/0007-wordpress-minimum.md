@@ -8,7 +8,7 @@ The owner selected 0.2.1 for the move to WordPress 7.2 or newer. That decision a
 
 Use the version header and startup guard to refuse older sites before studio classes load. The [compatibility check](../../scripts/verify-release.py) must reject an inconsistent package. Keep the source tests, stubs and coding standard aligned. This decision carries forward the [encoding fix](0004-encoding-addendum.md) and the accepted [schema](0004-schema.md#schema-1). A warning about limited character support on Health must never rewrite data.
 
-The [0.3.0 upload design](0006-private-uploads.md#owner-decision) received separate design approval. The [roadmap](../product/ROADMAP.md#path-to-100) retains 0.2.1 as the only active build. Schema 2, implementation, acceptance, publication and deployment remain outside this decision.
+The [0.3.0 upload design](0006-private-uploads.md#owner-decision) received separate design approval. The [earlier roadmap](https://github.com/irgordon/aperture-core/blob/c1d65df31c4fe22b1113254eacbf1c8da95bf6c3/docs/product/ROADMAP.md#path-to-100) records the legacy release sequence. This decision applied to 0.2.1. Schema 2, implementation, acceptance, publication and deployment remain outside this decision.
 
 ## Upgrade and recovery
 

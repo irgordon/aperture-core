@@ -4,6 +4,21 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Check private media against asset and release records before disposable uninstall. Both cold runs and the local HTTPS walkthrough found no temporary or orphan files. [ADR 0020](docs/adr/0020-studio-transactions.md) records the local results and outstanding production host checks, including MySQL 8, persistent caching and abrupt worker termination.
+
+- Save each photograph independently. If one fails, Studio keeps earlier uploads and continues the batch. Check the project before retrying an upload whose outcome could not be confirmed.
+- Reject stale upload forms after proofing reopens. Finals must match a selected proof in the current approval.
+
+- Issue only one delivery link when release or restoration requests overlap. A changed final or balance during ZIP preparation requires a fresh review.
+- Protect the last download allowance across simultaneous file and ZIP requests. Reopening proofing retires previous access in the same transaction.
+
+- Record each submitted manual payment form once. Open a fresh form for another installment.
+- Reject refunds above the settled balance and require a new review if the ledger changes before a hold is cleared.
+- Keep existing delivery active during a partial refund hold. A full refund revokes delivery together with the ledger entry.
+
+- Prevent competing setup requests from granting Studio access to two owners. The recorded owner can repair missing Studio capabilities on reactivation.
+- Freeze proof selections at approval and send the owner notification only after the approval and its receipt commit together.
+
 - Block proofs, finals and ZIPs stored under the wrong project or media category. A mismatch between the release manifest and the final image leaves the download allowance intact.
 - Show private invitation and delivery links only when issued. Copy the link before leaving the confirmation page. Invitation email continues as before.
 - Reject missing or linked private files before spending a download. Record when a transfer starts, since a client can disconnect before it finishes.
