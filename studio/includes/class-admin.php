@@ -47,6 +47,7 @@ final class Admin {
 			'aperture_create_project'      => array( self::class, 'handle_create_project' ),
 			'aperture_update_assignment'   => array( self::class, 'handle_update_assignment' ),
 			'aperture_upload_assets'       => array( self::class, 'handle_upload_assets' ),
+			'aperture_delete_assets'       => array( self::class, 'handle_delete_assets' ),
 			'aperture_publish_invite'      => array( self::class, 'handle_publish_invite' ),
 			'aperture_reopen_proofing'     => array( self::class, 'handle_reopen_proofing' ),
 			'aperture_record_payment'      => array( self::class, 'handle_record_payment' ),
@@ -207,7 +208,7 @@ final class Admin {
 			'claim_owner', 'onboarding_owner' => self::can_claim(),
 			'onboarding_identity', 'onboarding_storage', 'onboarding_finish' => self::can_configure(),
 			'save_settings' => Security::can_manage_settings(),
-			'create_project', 'update_assignment', 'publish_invite', 'reopen_proofing' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
+			'create_project', 'update_assignment', 'delete_assets', 'publish_invite', 'reopen_proofing' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
 			'record_payment', 'clear_hold' => Security::can_manage_payments() && current_user_can( Security::CAP_PROJECTS ),
 			'upload_assets' => current_user_can( Security::CAP_PROJECTS ),
 			'release_project', 'manage_release' => current_user_can( Security::CAP_PROJECTS ) && current_user_can( Security::CAP_DELIVERY ),
@@ -1401,6 +1402,33 @@ final class Admin {
 
 				<p><strong><?php /* translators: %d: proofing round number. */ printf( esc_html__( 'Uploaded Proofs in Round %d:', 'aperture-core' ), (int) $rev ); ?></strong> <span class="ap-proof-count"><?php echo count( $proofs ); ?></span></p>
 
+				<div class="ap-filters" hidden>
+					<button type="button" data-filter="all" aria-pressed="true"><?php esc_html_e( 'All', 'aperture-core' ); ?></button>
+					<button type="button" data-filter="selected" aria-pressed="false"><?php esc_html_e( 'Selected', 'aperture-core' ); ?></button>
+					<button type="button" data-filter="unselected" aria-pressed="false"><?php esc_html_e( 'Unselected', 'aperture-core' ); ?></button>
+					<button type="button" data-filter="commented" aria-pressed="false"><?php esc_html_e( 'Has comments', 'aperture-core' ); ?></button>
+					<button type="button" data-filter="missing" aria-pressed="false"><?php esc_html_e( 'Missing final', 'aperture-core' ); ?></button>
+					<span role="status"></span>
+				</div>
+				<?php $can_remove = $is_owner && ! $approval && in_array( $project->status ?? null, array( 'draft', 'proofing' ), true ); ?>
+				<?php if ( $can_remove ) : ?>
+					<p class="description"><?php esc_html_e( 'Removal permanently deletes the original and proof. Choose up to 50 at a time. Proofs with client activity, finals or release references are protected.', 'aperture-core' ); ?></p>
+					<?php foreach ( array( 'ap-remove-one', 'ap-remove-bulk' ) as $form_id ) : ?>
+						<form id="<?php echo esc_attr( $form_id ); ?>" class="ap-removal" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post">
+							<input type="hidden" name="action" value="aperture_delete_assets">
+							<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
+							<input type="hidden" name="proofing_revision" value="<?php echo (int) $rev; ?>">
+							<input type="hidden" name="_wpnonce" value="<?php echo esc_attr( wp_create_nonce( 'aperture_delete_assets_' . $project_id . '_' . $rev ) ); ?>">
+							<?php if ( 'ap-remove-bulk' === $form_id ) : ?>
+								<label hidden><input type="checkbox" class="ap-select-visible"> <?php esc_html_e( 'Select visible proofs', 'aperture-core' ); ?></label>
+								<button type="submit" class="button"><?php esc_html_e( 'Remove checked proofs', 'aperture-core' ); ?></button>
+								<span role="status"></span>
+							<?php endif; ?>
+						</form>
+					<?php endforeach; ?>
+					<template id="ap-remove-controls"><?php self::proof_controls( 0 ); ?></template>
+				<?php endif; ?>
+
 				<?php if ( array() !== $proofs ) : ?>
 					<div class="ap-proof-grid">
 						<?php foreach ( $proofs as $proof ) : ?>
@@ -1411,7 +1439,7 @@ final class Admin {
 							$comment   = is_object( $proof_sel ) ? ( $proof_sel->client_comment ?? '' ) : '';
 							$has_final = isset( $finals_by_parent[ $proof_id ] );
 							?>
-							<article class="ap-proof-card" data-asset-id="<?php echo (int) $proof_id; ?>">
+							<article class="ap-proof-card" data-asset-id="<?php echo (int) $proof_id; ?>" data-selected="<?php echo (int) $is_sel; ?>" data-commented="<?php echo (int) ( is_string( $comment ) && '' !== $comment ); ?>" data-has-final="<?php echo (int) $has_final; ?>">
 								<?php self::preview_link( $project_id, $proof, $proof_sel ); ?>
 								<div class="ap-proof-info">
 									<strong><?php echo esc_html( (string) $proof->display_label ); ?></strong>
@@ -1427,6 +1455,9 @@ final class Admin {
 										<p><?php echo esc_html( $comment ); ?></p>
 									<?php endif; ?>
 								</div>
+								<?php if ( $can_remove && ! $proof_sel && ! $has_final ) : ?>
+									<?php self::proof_controls( $proof_id ); ?>
+								<?php endif; ?>
 							</article>
 						<?php endforeach; ?>
 					</div>
@@ -2143,6 +2174,7 @@ final class Admin {
 			'pixel_budget' => __( 'Reduce the image dimensions to fit the studio pixel limit.', 'aperture-core' ),
 			'insufficient_memory', 'gd_canvas_failed' => __( 'This image needs more memory than available. Export a smaller copy.', 'aperture-core' ),
 			'disallowed_format', 'tiff_unsupported', 'imagick_failed', 'corrupt_image', 'gd_decode_failed' => __( 'Cannot process this image. Try a fresh JPEG or PNG export.', 'aperture-core' ),
+			'asset_removed' => __( 'This photograph was already removed. Select a new file to upload it again.', 'aperture-core' ),
 			'operation_conflict' => __( 'This upload ID already belongs to another file. Check the gallery before selecting a new file.', 'aperture-core' ),
 			'commit_uncertain', 'receipt_unavailable', 'ingest_failed' => __( 'Save not confirmed. Check and retry this same file.', 'aperture-core' ),
 			'invalid_kind_or_state', 'upload_rolled_back' => __( 'Upload was not saved. Check the project round and permissions.', 'aperture-core' ),
@@ -2159,7 +2191,7 @@ final class Admin {
 				'duplicate_warning' => false,
 				'duplicate_kind'    => null,
 			),
-			$unknown ? 503 : ( 'operation_conflict' === $code ? 409 : 422 )
+			$unknown ? 503 : ( in_array( $code, array( 'operation_conflict', 'asset_removed' ), true ) ? 409 : 422 )
 		);
 	}
 
@@ -2223,6 +2255,168 @@ final class Admin {
 			),
 			$reconciled ? 200 : 201
 		);
+	}
+
+	/**
+	 * Separate form owners keep a single click independent of checked siblings.
+	 *
+	 * @param int $id Proof ID, or zero for the inert upload template.
+	 */
+	private static function proof_controls( int $id ): void {
+		?>
+		<div class="ap-proof-actions">
+			<label><input type="checkbox" form="ap-remove-bulk" name="asset_ids[]" value="<?php echo (int) $id; ?>"> <?php esc_html_e( 'Check for removal', 'aperture-core' ); ?></label>
+			<button type="submit" class="button-link-delete" form="ap-remove-one" name="asset_ids[]" value="<?php echo (int) $id; ?>"><?php esc_html_e( 'Remove', 'aperture-core' ); ?></button>
+		</div>
+		<?php
+	}
+
+	/** Remove only unreferenced proofs from the round shown to the owner. */
+	public static function handle_delete_assets(): never {
+		self::require_action( 'delete_assets' );
+		$project_id = Security::posted_id( 'project_id' );
+		$revision   = Security::posted_id( 'proofing_revision' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_delete_assets_' . $project_id . '_' . $revision ) );
+		self::require_project( $project_id );
+		$input = isset( $_POST['asset_ids'] ) ? wp_unslash( $_POST['asset_ids'] ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strict positive integer validation below.
+		if ( ! is_array( $input ) || ! $input || count( $input ) > 50 ) {
+			Security::deny( 'invalid_request' );
+		}
+		$ids = array();
+		foreach ( $input as $value ) {
+			$id = is_string( $value ) ? filter_var( $value, FILTER_VALIDATE_INT ) : false;
+			if ( ! is_int( $id ) || $id < 1 || (string) $id !== $value ) {
+				Security::deny( 'invalid_request' );
+			}
+			$ids[ $id ] = $id;
+		}
+
+		$files   = array();
+		$actor   = 'user:' . get_current_user_id();
+		$outcome = Security::transaction(
+			static function ( string $token ) use ( $project_id, $revision, $ids, $actor, &$files ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$project = self::lock_project( $project_id );
+				if ( ! $project || ! Security::is_owner() || ! in_array( $project->status ?? null, array( 'draft', 'proofing' ), true )
+					|| ( $project->proofing_revision ?? null ) !== (string) $revision ) {
+					return false;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Lock the same round as approval.
+				$approval = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d AND proofing_revision = %d FOR UPDATE', Schema::table( 'approvals' ), $project_id, $revision ) );
+				if ( null !== $approval || ! Security::statement_ok() ) {
+					return false;
+				}
+				$protected = self::released_proofs( $project_id );
+				if ( null === $protected ) {
+					return false;
+				}
+				$table = Schema::table( 'assets' );
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One locked batch. Even a cleared selection or shared storage key protects the proof.
+				$rows = $wpdb->get_results(
+					$wpdb->prepare(
+						"SELECT a.id, a.original_rel_path, a.derivative_rel_path, r.correlation_id
+						FROM %i a LEFT JOIN %i r ON r.subject_ref = CONCAT('asset:', a.id)
+							AND r.action_key = 'asset.upload' AND r.outcome = 'commit'
+						WHERE a.project_id = %d AND a.proofing_revision = %d AND a.asset_kind = 'proof'
+							AND FIND_IN_SET(a.id, %s)
+							AND NOT EXISTS (SELECT 1 FROM %i s WHERE s.project_id = a.project_id AND s.asset_id = a.id)
+							AND NOT EXISTS (SELECT 1 FROM %i f WHERE f.parent_asset_id = a.id)
+							AND NOT EXISTS (SELECT 1 FROM %i b WHERE b.project_id = a.project_id AND b.id <> a.id
+								AND (b.original_rel_path = a.original_rel_path OR b.derivative_rel_path = a.derivative_rel_path))
+						ORDER BY a.id FOR UPDATE",
+						$table,
+						Schema::table( 'audit' ),
+						$project_id,
+						$revision,
+						implode( ',', $ids ),
+						Schema::table( 'selections' ),
+						$table,
+						$table
+					)
+				);
+				if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
+					return false;
+				}
+				foreach ( $rows as $row ) {
+					$id         = is_object( $row ) ? filter_var( $row->id ?? null, FILTER_VALIDATE_INT ) : false;
+					$original   = $row->original_rel_path ?? null;
+					$derivative = $row->derivative_rel_path ?? null;
+					$operation  = $row->correlation_id ?? null;
+					if ( ! is_int( $id ) || ! is_string( $original ) || ! is_string( $derivative ) || isset( $protected[ $id ] ) || isset( $protected[ $derivative ] ) ) {
+						continue;
+					}
+					$pair = Media::pin_proof( $project_id, $original, $derivative );
+					if ( null === $pair ) {
+						continue;
+					}
+					$files[] = $pair;
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Never replay deletion outside the locked transaction.
+					$deleted = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE id = %d AND project_id = %d AND @ap_tx_token = %s', $table, $id, $project_id, $token ) ?? '' );
+					// Keep the operation searchable after losing the asset-to-project join.
+					$subject = is_string( $operation ) ? 'removed:' . $project_id . ':' . $operation : 'project:' . $project_id;
+					if ( 1 !== $deleted || ! Security::statement_ok() || ! Security::audit( $actor, 'asset.delete', $subject, 'commit', 'proof_' . $id, $token ) ) {
+						return false;
+					}
+				}
+				return $files || Security::audit( $actor, 'asset.delete', 'project:' . $project_id, 'deny', 'protected_proofs', $token );
+			}
+		);
+		$clean   = true;
+		foreach ( $files as $pair ) {
+			if ( ! Media::finish_proof_removal( $project_id, $pair, Security::COMMITTED === $outcome ) ) {
+				$clean = false;
+			}
+		}
+		if ( Security::ROLLED_BACK === $outcome ) {
+			Security::deny( 'removal_refused' );
+		}
+		if ( Security::COMMITTED !== $outcome || ! $clean ) {
+			Security::audit( $actor, 'asset.delete', 'project:' . $project_id, 'error', 'cleanup_review' );
+			self::redirect_project( $project_id, 'removal_review' );
+		}
+		wp_safe_redirect( admin_url( 'admin.php?page=aperture-projects&project_id=' . $project_id . '&tab=proofs&msg=proofs_removed&ok=' . count( $files ) . '&fail=' . ( count( $ids ) - count( $files ) ) ) );
+		exit;
+	}
+
+	/**
+	 * Include expired and revoked releases. Unreadable history blocks removal.
+	 *
+	 * @param int $project_id Locked project.
+	 * @return array<int|string,true>|null
+	 */
+	private static function released_proofs( int $project_id ): ?array {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read immutable manifests under the project lock.
+		$history = $wpdb->get_col( $wpdb->prepare( 'SELECT manifest_json FROM %i WHERE project_id = %d ORDER BY id', Schema::table( 'releases' ), $project_id ) );
+		if ( ! Security::statement_ok() ) {
+			return null;
+		}
+		$protected = array();
+		foreach ( $history as $json ) {
+			$items = is_string( $json ) ? json_decode( $json, true ) : null;
+			if ( ! is_array( $items ) || ! array_is_list( $items ) ) {
+				return null;
+			}
+			foreach ( $items as $item ) {
+				if ( ! is_array( $item ) || ! is_int( $item['proof_asset_id'] ?? null ) || ! is_int( $item['final_asset_id'] ?? null ) || ! is_string( $item['derivative_rel_path'] ?? null ) ) {
+					return null;
+				}
+				$protected[ $item['proof_asset_id'] ]      = true;
+				$protected[ $item['final_asset_id'] ]      = true;
+				$protected[ $item['derivative_rel_path'] ] = true;
+			}
+		}
+		return $protected;
 	}
 
 	/**
@@ -3523,6 +3717,8 @@ final class Admin {
 		}
 
 		$notices = array(
+			'proofs_removed'       => array( 'success', __( 'Proof removal complete.', 'aperture-core' ) ),
+			'removal_review'       => array( 'error', __( 'Removal could not be fully confirmed. Check the gallery and private storage before retrying.', 'aperture-core' ) ),
 			'owner_set'            => array( 'success', __( 'Studio owner designated.', 'aperture-core' ) ),
 			'setup_complete'       => array( 'success', __( 'Setup complete. Your studio is ready — open your first project when you are.', 'aperture-core' ) ),
 			'settings_saved'       => array( 'success', __( 'Settings saved.', 'aperture-core' ) ),
@@ -3551,10 +3747,17 @@ final class Admin {
 		}
 		[$type, $text] = $notices[ $code ];
 
-		if ( 'upload_done' === $code || 'upload_partial' === $code || 'err_upload_failed' === $code ) {
+		if ( 'proofs_removed' === $code || 'upload_done' === $code || 'upload_partial' === $code || 'err_upload_failed' === $code ) {
 			$ok   = isset( $_GET['ok'] ) ? absint( $_GET['ok'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only display count for the flash notice.
 			$fail = isset( $_GET['fail'] ) ? absint( $_GET['fail'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only display count for the flash notice.
-			if ( $ok > 0 || $fail > 0 ) {
+			if ( 'proofs_removed' === $code ) {
+				/* translators: 1: removed proofs, 2: skipped proofs. */
+				$text = sprintf( __( '%1$d removed, %2$d skipped.', 'aperture-core' ), $ok, $fail );
+				if ( $fail ) {
+					$type  = 'warning';
+					$text .= ' ' . __( 'Skipped proofs may have client activity, attached finals, release references or unavailable files.', 'aperture-core' );
+				}
+			} elseif ( $ok > 0 || $fail > 0 ) {
 				$text .= sprintf( /* translators: 1: succeeded count, 2: failed count. */ __( ' (%1$d succeeded, %2$d failed)', 'aperture-core' ), $ok, $fail );
 			}
 		}

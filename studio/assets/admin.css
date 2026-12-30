@@ -504,3 +504,43 @@
 	.ap-queue li > span:first-child { flex-basis: 100%; }
 	.ap-queue .button { margin-left: auto; }
 }
+
+/* Round filters and owner-only proof controls. */
+.ap-filters:not([hidden]),
+#ap-remove-bulk,
+.ap-proof-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	margin: 12px 0;
+}
+.ap-filters button {
+	padding: 6px 12px;
+	border: 1px solid #c3c4c7;
+	border-radius: 18px;
+	background: white;
+	color: #2c3338;
+	cursor: pointer;
+}
+.ap-filters button:hover { border-color: #2271b1; }
+.ap-filters [aria-pressed="true"] {
+	background: #1d2327;
+	color: white;
+	border-color: #1d2327;
+}
+.ap-filters [role="status"] { color: #50575e; }
+.ap-proof-actions {
+	margin: 0;
+	padding: 10px 12px;
+	justify-content: space-between;
+	border-top: 1px solid #dcdcde;
+}
+.ap-proof-actions button {
+	border: 0;
+	background: none;
+	color: #b32d2e;
+	cursor: pointer;
+	text-decoration: underline;
+}
+.ap-proof-card:has(.ap-proof-actions input:checked) { outline: 2px solid #b32d2e; }

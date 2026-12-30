@@ -70,6 +70,15 @@ final class Media {
 		 * @var \wpdb $wpdb
 		 */
 		global $wpdb;
+		// The immutable removal receipt carries the original operation in its indexed subject.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Check again after acquiring the project lock.
+		$removed = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM %i WHERE subject_ref = %s AND action_key = 'asset.delete' AND outcome = 'commit' LIMIT 1", Schema::table( 'audit' ), 'removed:' . $project_id . ':' . $operation ) );
+		if ( ! Security::statement_ok() ) {
+			return new \WP_Error( 'receipt_unavailable' );
+		}
+		if ( null !== $removed ) {
+			return new \WP_Error( 'asset_removed' );
+		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Always check durable receipts, including after waiting for the project lock.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -434,7 +443,51 @@ final class Media {
 	}
 
 	/**
-	 * Remove only a failed attempt's own file while its descriptor remains open.
+	 * Hold both files across commit so a replaced path cannot be unlinked.
+	 *
+	 * @param int    $project_id Locked project.
+	 * @param string $original   Private original key.
+	 * @param string $proof      Private proof key.
+	 * @return array<string,array{string,resource}>|null
+	 */
+	public static function pin_proof( int $project_id, string $original, string $proof ): ?array {
+		$pair = array();
+		$keys = array(
+			'originals' => $original,
+			'proofs'    => $proof,
+		);
+		foreach ( $keys as $category => $key ) {
+			$path = 'originals' === $category ? self::original_path( $project_id, $key ) : Security::resolve_project_path( $project_id, $category, $key );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- Pin a local inode without disclosing a private path.
+			$handle = is_string( $path ) ? @fopen( $path, 'rb' ) : false;
+			if ( false === $handle || null === self::owned_file( $project_id, $category, $key, $handle ) ) {
+				return null;
+			}
+			$pair[ $category ] = array( $key, $handle );
+		}
+		return $pair;
+	}
+
+	/**
+	 * Close both descriptors on every outcome. Only a confirmed delete permits unlink.
+	 *
+	 * @param int                                  $project_id Project owning the proof.
+	 * @param array<string,array{string,resource}> $pair       Verified keys and descriptors.
+	 * @param bool                                 $committed Confirmed database removal.
+	 */
+	public static function finish_proof_removal( int $project_id, array $pair, bool $committed ): bool {
+		$clean = true;
+		foreach ( $pair as $category => list( $key, $handle ) ) {
+			clearstatcache( true );
+			if ( ! self::finish_upload_file( $project_id, $category, $key, $handle, ! $committed ) ) {
+				$clean = false;
+			}
+		}
+		return $clean;
+	}
+
+	/**
+	 * Remove only the file matching the pinned descriptor.
 	 *
 	 * @param int            $project_id Project owning the attempt.
 	 * @param string         $category   Storage category.
@@ -442,9 +495,9 @@ final class Media {
 	 * @param resource|false $handle     Exclusive handle if creation succeeded.
 	 * @param bool           $keep       Preserve committed or unresolved files.
 	 */
-	private static function finish_upload_file( int $project_id, string $category, string $key, $handle, bool $keep ): void {
+	private static function finish_upload_file( int $project_id, string $category, string $key, $handle, bool $keep ): bool {
 		if ( false === $handle ) {
-			return;
+			return true;
 		}
 		$removed = false;
 		try {
@@ -461,6 +514,7 @@ final class Media {
 		if ( ! $keep && ! $removed ) {
 			error_log( 'Aperture: private upload cleanup requires review.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fixed diagnostic without private keys.
 		}
+		return $keep || $removed;
 	}
 
 	/**
