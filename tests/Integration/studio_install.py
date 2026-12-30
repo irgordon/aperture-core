@@ -194,6 +194,39 @@ def stored_value(table, row_id, column, value):
         site.sql(f"UPDATE {target} SET {column}=UNHEX('{original}') WHERE id={row_id}")
 
 
+def verify_inventory(root, sql):
+    """Reconcile every private media file before disposable uninstall."""
+    assets = sql('SELECT original_rel_path,derivative_rel_path,sha256_hex,byte_size FROM wp_aperture_assets').splitlines()
+    releases = sql('SELECT zip_rel_path FROM wp_aperture_releases').splitlines()
+    keys = list(releases)
+    for row in assets:
+        original, derivative, _, _ = row.split('\t')
+        keys.extend((original, derivative))
+    actual = set()
+    for category in ('originals', 'proofs', 'finals', 'archives'):
+        folder = root/category
+        if folder.is_symlink() or not folder.is_dir():
+            raise AssertionError('Missing or linked storage category')
+        for path in folder.rglob('*'):
+            if path.is_symlink() or path.name.endswith('.tmp'):
+                raise AssertionError('Linked entry or staging residue')
+            if not path.is_dir():
+                if not path.is_file() or path.stat().st_nlink != 1:
+                    raise AssertionError('Unexpected private file type')
+                actual.add(str(path.relative_to(root)))
+    if len(keys) != len(actual) or set(keys) != actual:
+        raise AssertionError(('Private inventory mismatch', len(keys), len(actual), len(actual-set(keys))))
+    for row in assets:
+        original, derivative, digest, size = row.split('\t')
+        if hashlib.sha256((root/original).read_bytes()).hexdigest() != digest or (root/derivative).stat().st_size != int(size):
+            raise AssertionError('Original hash or derivative size mismatch')
+    for key in releases:
+        with ZipFile(root/key) as archive:
+            if not archive.namelist() or archive.testzip() is not None:
+                raise AssertionError('Invalid release ZIP')
+    return f'Private inventory matches {len(assets)} assets, {len(releases)} releases and {len(actual)} files with no temporary or orphan files'
+
+
 def delivery_paths(download, page, final_id):
     root = site.tmp/'private'
     manifest = json.loads(bytes.fromhex(site.sql('SELECT HEX(manifest_json) FROM wp_aperture_releases WHERE id=1')))
@@ -218,13 +251,14 @@ def delivery_paths(download, page, final_id):
                 rejected('download_file','manifest and asset disagree','manifest_mismatch')
             with stored_value('assets',final_id,'derivative_rel_path',key):
                 rejected('download_file','matching asset and manifest in '+str(Path(key).parent))
-
+        target.unlink()
     for key in ('archives/p2/foreign.zip','archives/p10/prefix.zip','finals/p1/wrong.zip'):
         target = root/key
         target.parent.mkdir(parents=True,exist_ok=True)
         target.write_bytes(b'synthetic private archive')
         with stored_value('releases',1,'zip_rel_path',key):
             rejected('download_zip','archive in '+str(Path(key).parent))
+        target.unlink()
 
 
 def grant_matrix(invited, invite, link, proof_url):
@@ -908,6 +942,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                 with stored_value('assets',1,'derivative_rel_path',key):
                     denial(client.get(proof.get('src')),'AUTH-05/18 proof rejects '+str(Path(key).parent),
                            'storage_containment_denied',404)
+            foreign_proof.unlink()
             proof_response=client.get(proof.get('src'))
             private_headers(proof_response,'proof')
             check(proof_response.headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
@@ -956,6 +991,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                     submit(owner,r,'aperture_release_project',follow=False)
                     check(site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0' and not (root/'archives').exists(),
                           'AUTH-18 ZIP source rejects '+str(Path(key).parent)+' before archive creation')
+            foreign_final.unlink()
             saved = final_path.with_suffix('.saved')
             final_path.rename(saved)
             try:
@@ -1032,6 +1068,7 @@ echo 'denied';"""
         php("require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/plugin.php';deactivate_plugins('aperture-core/aperture.php');")
         check(php(activation)=='ACTIVE','Repeat activation succeeds')
         check(studio_rows()==prior,'Repeat activation preserves populated business records')
+        print('PASS', verify_inventory(site.tmp/'private', site.sql), flush=True)
         # Exercise purge only on the disposable site, after the full lifecycle.
         site.sql("INSERT INTO wp_options (option_name,option_value,autoload) VALUES ('aperture_core_confirm_uninstall_purge','yes','no')")
         site.sql("REVOKE DROP ON studio.* FROM 'fixture'@'127.0.0.1'",False)

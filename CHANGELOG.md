@@ -4,6 +4,8 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Check private media against asset and release records before disposable uninstall. Both cold runs and the local HTTPS walkthrough found no temporary or orphan files. [ADR 0020](docs/adr/0020-studio-transactions.md) records the local results and outstanding production host checks, including MySQL 8, persistent caching and abrupt worker termination.
+
 - Save each photograph independently. If one fails, Studio keeps earlier uploads and continues the batch. Check the project before retrying an upload whose outcome could not be confirmed.
 - Reject stale upload forms after proofing reopens. Finals must match a selected proof in the current approval.
 

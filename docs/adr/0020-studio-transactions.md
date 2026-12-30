@@ -1,6 +1,6 @@
 # ADR 0020 · Studio transactions and cleanup
 
-P0.03 Steps 2–5 cover ownership, proof selections, approvals, financial state, delivery transactions and per-photo uploads. The original development baseline is 39b2a84. The remaining P0.03 increments stay open.
+P0.03 Steps 2–5 cover ownership, proof selections, approvals, financial state, delivery transactions and per-photo uploads. The original development baseline is 39b2a84. Step 6 records the local regression and outstanding host evidence.
 
 ## Decision
 
@@ -127,6 +127,41 @@ Both disposable WordPress 7.2 runs passed 259 integration assertions on PHP 8.4.
 A corrupt JPEG between two valid uploads failed GD decode after staging. The two valid pairs and receipts remained. Rejected asset and receipt inserts preserved the previous inventory and hashes. Forced disconnects before and after commit produced a review warning. Only the persisted pair survived.
 
 PHP and JavaScript syntax passed. PHPCS reported zero errors and 184 warnings. Maximum-level PHPStan reported 628 findings. Neither comparison added reported findings against Step 4 or 39b2a84. These disposable tests do not establish production filesystem behavior, MySQL 8 compatibility or recovery from a hard process kill.
+
+## Step 6 · Local regression and AD-01
+
+The local release candidate uses the runtime at `cb5e219` on `p0/studio-transactions`. The comparison starts at `39b2a84`. Step 6 adds one inventory assertion and removes only the synthetic cross-project files the negative tests create. The check runs after reactivation and before the disposable uninstall test. It compares every file key under originals, proofs, finals and archives with the asset and release rows, verifies original SHA-256 digests and derivative lengths, reads each ZIP for CRC errors, and rejects links, extra files and temporary entries.
+
+| Local run | Checks | Assets | Releases | Files | Temporary or unreferenced |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Cold PHP CLI server | 260 passed | 6 | 3 | 15 | 0 |
+| Cold PHP-FPM | 260 repeated and 66 additional passed | 9 | 4 | 22 | 0 |
+| Trusted HTTPS on aperture.test | Edge and Mailpit walkthrough passed | 7 | 3 | 17 | 0 |
+
+The two disposable databases used WordPress 7.2, PHP 8.4.29 and MariaDB 11.8.10 on macOS. The 326 distinct checks include rollback, disconnect and concurrency cases. The serial results repeat the common assertions. File counts include two files per asset and one per historical release, including revoked releases.
+
+After a graceful reload of the dedicated PHP-FPM pool, Caddy served the local site over trusted TLS. The loopback allowance was absent from wp-config.php. Fresh Microsoft Edge 159.0.4402.72 sessions exercised these steps on a synthetic project.
+
+- A corrupt middle JPEG failed after staging. Two valid proofs survived. The Mailpit invitation and OTP opened the proofing session. Selection and approval produced one approval row, one receipt and one owner message. The disposable mail probe separately checked transaction ordering.
+- Replaying the payment form recorded no second payment. A partial refund set the hold. A subsequent payment invalidated the earlier review. Only the fresh form matching the latest ledger ID cleared the hold.
+- Duplicate issuance produced no second release. The individual JPEG matched the ZIP member. Reopening advanced the revision, retired the release and denied both retries without charging another allowance.
+
+PHP and JavaScript syntax passed. The Studio rules reported zero PHPCS errors, 184 warnings and 628 maximum-level PHPStan findings. Compared with 39b2a84, 39 warnings and 148 findings were removed with zero additions under the file, method, identifier, message and occurrence comparison. All 51 added PHPCS ignore lines in the runtime diff carry inline explanations. The nine-table schema stays at 1.0.0. The schema definition, uninstall handler, roadmap, analysis rules and legacy plugin remain unchanged.
+
+### AD-01 · Ian Gordon Photography host evidence
+
+No matching read-only target connection, hosting specification or Site Health export was available for this review. No production connection, configuration change, installation or deployment was made. Each item below remains UNKNOWN until verified on the target or supported by operator evidence.
+
+| Target dimension | Status | Evidence needed | Decision affected |
+| --- | --- | --- | --- |
+| Runtime | UNKNOWN | Native web PHP version against 8.4.0 and WordPress against 7.2 | Activation and P5 release |
+| Database | UNKNOWN | Engine and version, default InnoDB support, collation, foreign keys, generated columns and GET_LOCK | P1 schema and transaction support |
+| Images and archives | UNKNOWN | ZipArchive, GD functions, Imagick version, JPEG and TIFF delegates, verified lcms2 ICC transform | P1.1 previews and P2 AD-04/AD-05 processing |
+| Storage and mounts | UNKNOWN | Outside-webroot path, ownership and writability, device IDs and capacity for private storage, upload_tmp_dir, sys_get_temp_dir() and MAGICK_TMPDIR | P1.1 upload feasibility and P2 multi-mount reservations |
+| Workers and web server | UNKNOWN | SAPI, memory_limit, upload_max_filesize, post_max_size, max_execution_time, persistent object cache, X-Accel-Redirect and X-Sendfile | Upload sizing, cache coherency and P2/P4 streaming |
+| Scheduling, TLS and caching | UNKNOWN | System cron, WP-CLI, WP-Cron, proxy trust, is_ssl(), private response cache isolation and host/CDN purge APIs | P2 jobs, P3 unpublish and P4/P5 deployment |
+
+Resolve material upload and preview constraints before P1.1. MySQL 8 and external object-cache behavior need separate verification. A hard kill or worker timeout can bypass finally blocks, leaving temporary ZIPs or unreferenced upload pairs under final names. P2 maintenance must reconcile references before removing stale files. No automatic cleanup of such leftovers was tested or introduced. The local checks support PR review only.
 
 ## Reversal
 
