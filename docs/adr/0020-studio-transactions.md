@@ -1,6 +1,6 @@
 # ADR 0020 · Studio transactions and cleanup
 
-P0.03 Step 2 implementation candidate for review against 39b2a84. This record covers ownership, proof selections and approvals. The remaining P0.03 increments stay open.
+P0.03 Steps 2 and 3 cover ownership, proof selections, approvals and financial state transitions. The original development baseline is 39b2a84. The remaining P0.03 increments stay open.
 
 ## Decision
 
@@ -38,6 +38,38 @@ Use the [disposable integration instructions](../wiki/UNIT-TESTS.md#studio-trans
 | Autosave before approval | 34769 / 324, 34768 / 327 | Last proof deselected, stale approval refused, no mail |
 
 The disposable fixture closes the wpdb handle during query dispatch to exercise reconnect and replay. It does not simulate a production network outage. The mail sink observes WordPress mail calls. MySQL 8, shared persistent object caches and target-host behavior remain unverified.
+
+## Step 3 · Financial state transitions
+
+Step 2 was checkpointed locally at `316987f`. Step 3 keeps the existing currency, signed integer-cent ledger and nine-table schema. Payment screens open before this change need a reload because the form nonces now cover the operation or reviewed ledger position.
+
+### Ledger and receipts
+
+Lock the project, check its current revision approval and read the project ledger in ascending ID order under lock. The shared evaluator checks currency, positive amounts, entry types, integer bounds and the running settled balance. Reject inconsistent state before writing. A missing approval permits early payment but cannot authorize release. The current approval sets the amount due. Projects without a payment requirement still need approval and a clear hold. Inspect inconsistent historical records before continuing. No automatic corrections or schema changes are applied.
+
+Bind a server-generated 16-character operation identifier to the project and WordPress nonce. Use the existing audit correlation field for that operation. Under the project lock reject an earlier committed payment receipt for the same operation, including a retry with changed fields. A rolled-back attempt has no success receipt. Independent forms can record distinct installments of equal value. This protects form retries. It cannot identify the same external payment manually entered through two new forms.
+
+The payment page derives the displayed entries and latest ID from the same read. The hold review nonce includes that ID. After locking, require an active hold and the same latest ID. A newer entry requires fresh review. Reject any refund above the current settled balance. Preserve the operator's existing full or partial classification.
+
+### Refund consequences
+
+A partial refund sets the hold and preserves existing delivery. A full refund locks releases and then tokens by ascending ID, revokes outstanding releases and download grants, and returns a released project to approved. Every write and the required receipt use the guarded session. Report a denial after rollback. An unconfirmed commit prompts manual reconciliation before retrying.
+
+The six statement-level exceptions to WordPress.DB.DirectDatabaseQuery.DirectQuery and WordPress.DB.DirectDatabaseQuery.NoCaching cover live project, approval and child locks plus the three guarded revocation updates. The ruleset is unchanged. Release creation uses the shared evaluator for preflight only. Step 4 still needs locked revalidation after ZIP staging, serialized management and the matching reopen lock order.
+
+### Local Step 3 evidence
+
+The PHP 8.4.29 and MariaDB 11.8.10 disposable lab observed both waiting connections before releasing each barrier. The baseline is the local Step 2 checkpoint.
+
+| Race | Worker PID / connection | Outcome |
+| --- | --- | --- |
+| Two installments | 45093 / 353, 45094 / 356 | Two receipts and 5,000 cents settled |
+| Competing full refunds | 45093 / 377, 45094 / 380 | One refund, one denial and zero net balance |
+| Partial refund before stale clearance | 45093 / 393, 45094 / 396 | New refund committed, clearance denied and hold retained |
+
+The serial lane passed 258 checks and the FPM lane repeated all 258 plus 37 additional checks, including 17 new financial checks. A forced receipt failure rolled back the entry and hold. A forced grant revocation failure rolled back the release and ledger. An existing ZIP remained accessible during a partial hold while extension was refused. Full refund denied the same client session. Repeated payment submission failed, as did an edited hold review identifier. A fresh hold review succeeded.
+
+The Step 3 ruleset comparison found zero PHPCS errors, 216 warnings and 704 maximum-level PHPStan findings. Step 2 had 219 warnings and 748 findings. No new reported findings by file, method, identifier, message and occurrence.
 
 ## Reversal
 

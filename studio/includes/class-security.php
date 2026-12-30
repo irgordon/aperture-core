@@ -51,6 +51,18 @@ final class Security {
 	}
 
 	/**
+	 * Reuse the nonce-bound form identifier for the manual payment receipt.
+	 *
+	 * @param string $operation Authenticated payment operation.
+	 */
+	public static function bind_payment_operation( string $operation ): void {
+		if ( ! preg_match( '/\A[a-f0-9]{16}\z/', $operation ) ) {
+			self::deny( 'invalid_payment_operation' );
+		}
+		self::$correlation_id = $operation;
+	}
+
+	/**
 	 * Create the staff role if missing and repair its capabilities.
 	 */
 	public static function ensure_staff_role(): void {

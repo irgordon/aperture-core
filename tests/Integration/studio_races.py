@@ -314,3 +314,104 @@ def transaction_faults(site, php):
     require(result[3:]==['rolled_back',True,'1','uncertain',True,'1','uncertain',True,'1'] and
             site.sql("SELECT action_key FROM wp_aperture_audit WHERE action_key LIKE 'fixture.%'")=='fixture.after',
             'replayed insert blocked, connection lost before and after commit classified uncertain')
+
+
+def financial_request(owner, url, kind, amount=''):
+    """Each rendered form represents a separate nonce-bound operation."""
+    page = html.fromstring(owner.get(url).content)
+    action = 'aperture_clear_hold' if kind == 'clear' else 'aperture_record_payment'
+    form = page.xpath(f'//form[.//input[@value="{action}"]]')[0]
+    fields = {i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')}
+    if kind != 'clear':
+        fields.update(entry_type=kind, amount=amount, reason='Disposable finance fixture')
+    return owner, form.get('action'), fields
+
+
+def financial_races(site, fpm, owner, url):
+    def ledger():
+        return site.sql("SELECT COUNT(*),COALESCE(SUM(IF(entry_type='payment',amount_cents,-amount_cents)),0) "
+                        "FROM wp_aperture_payments WHERE project_id=1")
+
+    def receipts():
+        return site.sql("SELECT reason_code FROM wp_aperture_audit WHERE id>"+last+" ORDER BY id").splitlines()
+
+    def checkpoint():
+        return site.sql('SELECT MAX(id) FROM wp_aperture_audit')
+
+    def request(kind, amount=''):
+        return financial_request(owner, url, kind, amount)
+
+    hold = 'SELECT partial_refund_hold FROM wp_aperture_projects WHERE id=1'
+    with pool(site, fpm):
+        first = request('payment','30.00')
+        last = checkpoint()
+        replies = overlap(site, [first, request('payment','20.00')])
+        require(all('payment_recorded' in h['location'] for h,_ in replies) and
+                ledger()=='2\t5000' and receipts()==['entry_payment']*2,
+                'two independent installments settle 5000 cents with two receipts')
+        last = checkpoint()
+        replay, _ = post(site, *first)
+        require('payment_conflict' in replay['location'] and ledger()=='2\t5000'
+                and receipts()==['payment_replay'], 'repeat form cannot post a second payment')
+        last = checkpoint()
+        site.sql("""DELIMITER //
+CREATE TRIGGER fail_payment_receipt BEFORE INSERT ON wp_aperture_audit FOR EACH ROW
+BEGIN IF NEW.action_key='payment.record' AND NEW.outcome='commit' THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'; END IF; END//
+""")
+        try:
+            failed, _ = post(site, *request('refund_partial','1.00'))
+            require('payment_conflict' in failed['location'] and ledger()=='2\t5000'
+                    and site.sql(hold)=='0' and receipts()==['payment_write_failed'],
+                    'failed success receipt rolls back both ledger and hold before denial')
+        finally:
+            site.sql('DROP TRIGGER fail_payment_receipt')
+        last = checkpoint()
+        replies = overlap(site, [request('refund_full','50.00'), request('refund_full','50.00')])
+        require('payment_recorded' in replies[0][0]['location'] and 'payment_conflict' in replies[1][0]['location']
+                and ledger()=='3\t0' and receipts()==['entry_refund_full','refund_exceeds_balance'],
+                'only one competing full refund spends the settled balance')
+        post(site, *request('payment','50.00'))
+        post(site, *request('refund_partial','1.00'))
+        stale = request('clear')
+        last = checkpoint()
+        replies = overlap(site, [request('refund_partial','2.00'), stale])
+        require('payment_recorded' in replies[0][0]['location'] and 'payment_conflict' in replies[1][0]['location']
+                and ledger()=='6\t4700' and site.sql(hold)=='1'
+                and receipts()==['entry_refund_partial','stale_financial_state'],
+                'new partial refund prevents stale hold clearance')
+        current = request('clear')
+        stale[2]['reviewed_payment_id'] = current[2]['reviewed_payment_id']
+        forged, _ = post(site, *stale)
+        require(forged['status'].startswith('403') and site.sql(hold)=='1',
+                'editing the reviewed ledger ID invalidates the nonce')
+        cleared, _ = post(site, *current)
+        require('hold_cleared' in cleared['location'] and site.sql(hold)=='0',
+                'fresh review clears the current hold')
+        # The serial workflow starts this temporary project with no payments.
+        site.sql('DELETE FROM wp_aperture_payments WHERE project_id=1')
+
+
+def refund_delivery(site, fpm, owner, url):
+    """Exercise an actual restored release after the baseline partial refund."""
+    def access():
+        return site.sql("SELECT status, (SELECT COUNT(*) FROM wp_aperture_releases WHERE project_id=1 "
+                        "AND revoked_at IS NULL), (SELECT COUNT(*) FROM wp_aperture_tokens WHERE project_id=1 "
+                        "AND purpose='download' AND revoked_at IS NULL AND consumed_at IS NULL) "
+                        "FROM wp_aperture_projects WHERE id=1")
+    require(access()=='released\t1\t1','partial refund preserved the active release and grant')
+    with pool(site, fpm):
+        entry = financial_request(owner, url, 'refund_full', '49.00')
+        count = 'SELECT COUNT(*) FROM wp_aperture_payments WHERE project_id=1'
+        before = site.sql(count)
+        site.sql("CREATE TRIGGER fail_revocation BEFORE UPDATE ON wp_aperture_tokens FOR EACH ROW "
+                 "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'")
+        try:
+            failure, _ = post(site, *entry)
+            require('payment_conflict' in failure['location'] and site.sql(count)==before
+                    and access()=='released\t1\t1','failed grant revocation restores release and ledger')
+        finally:
+            site.sql('DROP TRIGGER fail_revocation')
+        success, _ = post(site, *entry)
+        require('payment_recorded' in success['location'] and access()=='approved\t0\t0'
+                and int(site.sql(count))==int(before)+1,'full refund retires delivery atomically')

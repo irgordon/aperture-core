@@ -2,6 +2,8 @@
 
 ## Studio transaction races
 
+The financial cases use two independently rendered forms for installments and repeat one form to verify replay protection. Test a second refund against a stale hold review and two full refunds against one balance. Refuse a success receipt and a grant update in turn. Check the ledger, hold, release, grants, status and redacted outcomes. Exercise ZIP access during a partial hold and immediate session denial after a full refund. Re-establish active delivery before the original proofing regression.
+
 Run the disposable Studio suite with the optional PHP-FPM executable. Use a local PHP 8.4 installation and MariaDB on PATH, the WordPress 7.2 ZIP, PHP 8.3 for rejection checks and the existing Python lab environment. Omit the last option for the serial lane.
 
 ```sh

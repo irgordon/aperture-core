@@ -13,6 +13,12 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * Admin UI and admin-post handlers: projects, uploads, invitations, payments, releases, settings.
+ *
+ * @phpstan-type FinancialState array{
+ *     approval_id:?int, satisfied:bool, due_cents:int, paid_cents:int, balance_cents:int,
+ *     currency:string, payment_required:bool, partial_refund_hold:bool, latest_payment_id:int,
+ *     is_release_eligible:bool, entries:array<int,\stdClass>
+ * }
  */
 final class Admin {
 
@@ -1068,6 +1074,9 @@ final class Admin {
 		);
 
 		$financial = self::compute_financial_state( $project, $approval );
+		if ( null === $financial ) {
+			Security::deny( 'financial_state_invalid' );
+		}
 
 		$latest_release = $wpdb->get_row(
 			$wpdb->prepare(
@@ -1104,16 +1113,7 @@ final class Admin {
 			$release_blockers[] = __( 'Partial refund hold requires owner review before release or extension.', 'aperture-core' );
 		}
 
-		$payments = array();
-		if ( Security::can_manage_payments() ) {
-			$payments = $wpdb->get_results(
-				$wpdb->prepare(
-					'SELECT * FROM %i WHERE project_id = %d ORDER BY id ASC',
-					Schema::table( 'payments' ),
-					$project_id
-				)
-			);
-		}
+		$payments = Security::can_manage_payments() ? $financial['entries'] : array();
 
 		$latest_id = $latest_release instanceof \stdClass ? filter_var( $latest_release->id ?? null, FILTER_VALIDATE_INT ) : false;
 		if ( null !== $latest_release && ( ! is_int( $latest_id ) || 1 > $latest_id ) ) {
@@ -1432,7 +1432,8 @@ final class Admin {
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 						<input type="hidden" name="action" value="aperture_clear_hold">
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-						<?php wp_nonce_field( 'aperture_clear_hold_' . $project_id ); ?>
+						<input type="hidden" name="reviewed_payment_id" value="<?php echo (int) $financial['latest_payment_id']; ?>">
+						<?php wp_nonce_field( 'aperture_clear_hold_' . $project_id . '_' . $financial['latest_payment_id'] ); ?>
 						<p><button type="submit" class="button"><?php esc_html_e( 'Clear Partial Refund Hold', 'aperture-core' ); ?></button></p>
 					</form>
 				<?php endif; ?>
@@ -1460,7 +1461,8 @@ final class Admin {
 					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="max-width:720px;">
 						<input type="hidden" name="action" value="aperture_record_payment">
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
-						<?php wp_nonce_field( 'aperture_record_payment_' . $project_id ); ?>
+						<input type="hidden" name="payment_operation" value="<?php echo esc_attr( Security::correlation_id() ); ?>">
+						<?php wp_nonce_field( 'aperture_record_payment_' . $project_id . '_' . Security::correlation_id() ); ?>
 						<table class="form-table">
 							<tr>
 								<th><?php esc_html_e( 'Entry Type', 'aperture-core' ); ?></th>
@@ -2231,23 +2233,24 @@ final class Admin {
 	public static function handle_record_payment(): never {
 		self::require_action( 'record_payment' );
 		$project_id = Security::posted_id( 'project_id' );
-		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_record_payment_' . $project_id ) );
+		$operation  = Security::posted_identifier( 'payment_operation' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_record_payment_' . $project_id . '_' . $operation ) );
+		Security::bind_payment_operation( $operation );
 		$project = self::require_project( $project_id );
 
-		global $wpdb;
 		$uid = get_current_user_id();
 
-		$entry_type = isset( $_POST['entry_type'] ) ? sanitize_key( (string) $_POST['entry_type'] ) : '';
+		$entry_type = isset( $_POST['entry_type'] ) && is_string( $_POST['entry_type'] ) ? sanitize_text_field( wp_unslash( $_POST['entry_type'] ) ) : '';
 		if ( ! in_array( $entry_type, array( 'payment', 'refund_full', 'refund_partial' ), true ) ) {
 			Security::audit( 'user:' . $uid, 'payment.record', 'project:' . $project_id, 'deny', 'invalid_entry_type' );
 			self::redirect_project( $project_id, 'err_invalid', 'payments' );
 		}
 
-		$amount_cents = self::parse_money_to_cents( isset( $_POST['amount'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['amount'] ) ) : '' );
-		$currency     = isset( $_POST['currency'] ) ? strtoupper( sanitize_text_field( wp_unslash( (string) $_POST['currency'] ) ) ) : '';
-		$reason       = isset( $_POST['reason'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['reason'] ) ) : '';
-		$date_raw     = isset( $_POST['payment_date'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['payment_date'] ) ) : '';
-		$date_obj     = \DateTimeImmutable::createFromFormat( 'Y-m-d', $date_raw );
+		$amount_cents = self::parse_money_to_cents( isset( $_POST['amount'] ) && is_string( $_POST['amount'] ) ? sanitize_text_field( wp_unslash( $_POST['amount'] ) ) : '' );
+		$currency     = isset( $_POST['currency'] ) && is_string( $_POST['currency'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_POST['currency'] ) ) ) : '';
+		$reason       = isset( $_POST['reason'] ) && is_string( $_POST['reason'] ) ? sanitize_text_field( wp_unslash( $_POST['reason'] ) ) : '';
+		$date_raw     = isset( $_POST['payment_date'] ) && is_string( $_POST['payment_date'] ) ? sanitize_text_field( wp_unslash( $_POST['payment_date'] ) ) : '';
+		$date_obj     = preg_match( '/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/', $date_raw ) ? \DateTimeImmutable::createFromFormat( 'Y-m-d', $date_raw ) : false;
 
 		if (
 			null === $amount_cents || $amount_cents <= 0
@@ -2259,92 +2262,161 @@ final class Admin {
 			self::redirect_project( $project_id, 'err_invalid', 'payments' );
 		}
 
-		$inserted = $wpdb->insert(
-			Schema::table( 'payments' ),
-			array(
-				'project_id'   => $project_id,
-				'entry_type'   => $entry_type,
-				'amount_cents' => $amount_cents,
-				'currency'     => $currency,
-				'payment_date' => $date_raw,
-				'reason'       => substr( $reason, 0, 255 ),
-				'recorded_by'  => $uid,
-				'created_at'   => Security::utc_now(),
-			),
-			array( '%d', '%s', '%d', '%s', '%s', '%s', '%d', '%s' )
-		);
-		if ( 1 !== $inserted ) {
-			Security::audit( 'user:' . $uid, 'payment.record', 'project:' . $project_id, 'deny', 'insert_failed' );
-			self::redirect_project( $project_id, 'err_invalid', 'payments' );
-		}
-
-		if ( 'refund_full' === $entry_type ) {
-			// PY-3: a full refund revokes further delivery immediately.
-			$wpdb->query(
-				$wpdb->prepare(
-					'UPDATE %i SET revoked_at = %s WHERE project_id = %d AND revoked_at IS NULL',
-					Schema::table( 'releases' ),
-					Security::utc_now(),
-					$project_id
-				)
-			);
-			self::revoke_project_tokens( $project_id, array( 'download' ) );
-			if ( 'released' === (string) $project->status ) {
-				$wpdb->update(
-					Schema::table( 'projects' ),
-					array(
-						'status'     => 'approved',
-						'updated_at' => Security::utc_now(),
-					),
-					array( 'id' => $project_id ),
-					array( '%s', '%s' ),
-					array( '%d' )
+		$failure = 'financial_state_invalid';
+		$result  = Security::transaction(
+			static function ( string $token ) use ( $project_id, $uid, $entry_type, $amount_cents, $currency, $date_raw, $reason, &$failure ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$state = self::lock_financial_state( $project_id );
+				if ( null === $state || $currency !== $state['currency'] ) {
+					return false;
+				}
+				$subject = 'project:' . $project_id;
+				$prior   = $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT id FROM %i WHERE subject_ref = %s AND action_key = 'payment.record' AND outcome = 'commit' AND correlation_id = %s LIMIT 1",
+						Schema::table( 'audit' ),
+						$subject,
+						Security::correlation_id()
+					)
 				);
+				if ( ! Security::statement_ok() ) {
+					return false;
+				}
+				if ( null !== $prior ) {
+					$failure = 'payment_replay';
+					return false;
+				}
+				if ( 'payment' !== $entry_type && $amount_cents > $state['paid_cents'] ) {
+					$failure = 'refund_exceeds_balance';
+					return false;
+				}
+				if ( 'payment' === $entry_type && $amount_cents > PHP_INT_MAX - $state['paid_cents'] ) {
+					return false;
+				}
+				$failure  = 'payment_write_failed';
+				$inserted = $wpdb->query(
+					$wpdb->prepare(
+						'INSERT INTO %i (project_id, entry_type, amount_cents, currency, payment_date, reason, recorded_by, created_at)
+						SELECT %d, %s, %d, %s, %s, %s, %d, %s FROM DUAL WHERE @ap_tx_token = %s',
+						Schema::table( 'payments' ),
+						$project_id,
+						$entry_type,
+						$amount_cents,
+						$currency,
+						$date_raw,
+						substr( $reason, 0, 255 ),
+						$uid,
+						Security::utc_now(),
+						$token
+					) ?? ''
+				);
+				if ( 1 !== $inserted || ! Security::statement_ok() ) {
+					return false;
+				}
+				if ( 'refund_partial' === $entry_type && ! $state['partial_refund_hold'] ) {
+					$held = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET partial_refund_hold = 1, updated_at = %s WHERE id = %d AND partial_refund_hold = 0 AND @ap_tx_token = %s', Schema::table( 'projects' ), Security::utc_now(), $project_id, $token ) ?? '' );
+					if ( 1 !== $held || ! Security::statement_ok() ) {
+						return false;
+					}
+				}
+				if ( 'refund_full' === $entry_type && ! self::revoke_refunded_delivery( $project_id, $token ) ) {
+					return false;
+				}
+				return Security::audit( 'user:' . $uid, 'payment.record', $subject, 'commit', 'entry_' . $entry_type, $token );
 			}
-		} elseif ( 'refund_partial' === $entry_type ) {
-			// PY-3: a partial refund leaves existing access unchanged and blocks
-			// release or extension until the owner reviews and clears the hold.
-			$wpdb->update(
-				Schema::table( 'projects' ),
-				array(
-					'partial_refund_hold' => 1,
-					'updated_at'          => Security::utc_now(),
-				),
-				array( 'id' => $project_id ),
-				array( '%d', '%s' ),
-				array( '%d' )
-			);
-		}
-
-		Security::audit( 'user:' . $uid, 'payment.record', 'project:' . $project_id, 'commit', 'entry_' . $entry_type );
-		self::redirect_project( $project_id, 'payment_recorded', 'payments' );
+		);
+		self::finish_financial_action( $result, $project_id, 'payment.record', $failure, 'payment_recorded' );
 	}
 
 	/**
-	 * Handle clear hold.
+	 * Revoke delivery after locking releases and then tokens under the project lock.
 	 *
-	 * @return never Result.
+	 * @param int    $project_id Locked project.
+	 * @param string $token      Transaction guard.
 	 */
+	private static function revoke_refunded_delivery( int $project_id, string $token ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		foreach ( array( 'releases', 'tokens' ) as $table ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Obtain current child locks in delivery order.
+			$locked = $wpdb->query( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( $table ), $project_id ) ?? '' );
+			if ( false === $locked || ! Security::statement_ok() ) {
+				return false;
+			}
+		}
+		$now = Security::utc_now();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Revoke all remaining releases on the guarded session.
+		$releases = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE project_id = %d AND revoked_at IS NULL AND @ap_tx_token = %s', Schema::table( 'releases' ), $now, $project_id, $token ) ?? '' );
+		if ( false === $releases || ! Security::statement_ok() ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Revoke only outstanding download grants within the refund.
+		$grants = $wpdb->query( $wpdb->prepare( "UPDATE %i SET revoked_at = %s WHERE project_id = %d AND purpose = 'download' AND revoked_at IS NULL AND consumed_at IS NULL AND @ap_tx_token = %s", Schema::table( 'tokens' ), $now, $project_id, $token ) ?? '' );
+		if ( false === $grants || ! Security::statement_ok() ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Guard the released-to-approved transition on the same session.
+		$status = $wpdb->query( $wpdb->prepare( "UPDATE %i SET status = 'approved', updated_at = %s WHERE id = %d AND status = 'released' AND @ap_tx_token = %s", Schema::table( 'projects' ), $now, $project_id, $token ) ?? '' );
+		return false !== $status && Security::statement_ok();
+	}
+
+	/** Clear only the ledger version the owner reviewed. */
 	public static function handle_clear_hold(): never {
 		self::require_action( 'clear_hold' );
 		$project_id = Security::posted_id( 'project_id' );
-		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_clear_hold_' . $project_id ) );
+		$watermark  = Security::posted_identifier( 'reviewed_payment_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_clear_hold_' . $project_id . '_' . $watermark ) );
+		$reviewed = Security::posted_id( 'reviewed_payment_id' );
 		self::require_project( $project_id );
 
-		global $wpdb;
-		$wpdb->update(
-			Schema::table( 'projects' ),
-			array(
-				'partial_refund_hold' => 0,
-				'updated_at'          => Security::utc_now(),
-			),
-			array( 'id' => $project_id ),
-			array( '%d', '%s' ),
-			array( '%d' )
+		$uid     = get_current_user_id();
+		$failure = 'stale_financial_state';
+		$result  = Security::transaction(
+			static function ( string $token ) use ( $project_id, $reviewed, $uid, &$failure ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$state = self::lock_financial_state( $project_id );
+				if ( null === $state || ! $state['partial_refund_hold'] || $reviewed !== $state['latest_payment_id'] ) {
+					return false;
+				}
+				$failure = 'hold_write_failed';
+				$cleared = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET partial_refund_hold = 0, updated_at = %s WHERE id = %d AND partial_refund_hold = 1 AND @ap_tx_token = %s', Schema::table( 'projects' ), Security::utc_now(), $project_id, $token ) ?? '' );
+				return 1 === $cleared && Security::statement_ok()
+					&& Security::audit( 'user:' . $uid, 'payment.clear_hold', 'project:' . $project_id, 'commit', 'partial_refund_hold_cleared', $token );
+			}
 		);
+		self::finish_financial_action( $result, $project_id, 'payment.clear_hold', $failure, 'hold_cleared' );
+	}
 
-		Security::audit( 'user:' . get_current_user_id(), 'payment.clear_hold', 'project:' . $project_id, 'commit', 'partial_refund_hold_cleared' );
-		self::redirect_project( $project_id, 'hold_cleared', 'payments' );
+	/**
+	 * Report failures only after the financial transaction has ended.
+	 *
+	 * @param string $result     Transaction outcome.
+	 * @param int    $project_id Authorized project.
+	 * @param string $action     Audit action.
+	 * @param string $failure    Denial reason.
+	 * @param string $success    Success notice.
+	 */
+	private static function finish_financial_action( string $result, int $project_id, string $action, string $failure, string $success ): never {
+		if ( Security::COMMITTED === $result ) {
+			self::redirect_project( $project_id, $success, 'payments' );
+		}
+		$unknown = Security::UNCERTAIN === $result;
+		Security::audit( 'user:' . get_current_user_id(), $action, 'project:' . $project_id, $unknown ? 'error' : 'deny', $unknown ? 'commit_uncertain' : $failure );
+		self::redirect_project( $project_id, $unknown ? 'payment_uncertain' : 'payment_conflict', 'payments' );
 	}
 
 	/**
@@ -2528,7 +2600,7 @@ final class Admin {
 		}
 
 		$financial = self::compute_financial_state( $project, $approval );
-		if ( ! $financial['satisfied'] ) {
+		if ( null === $financial || ! $financial['is_release_eligible'] ) {
 			return 'balance_outstanding';
 		}
 
@@ -2785,49 +2857,104 @@ final class Admin {
 	}
 
 	/**
-	 * Server-side balance (SEC-010). Due comes from the frozen approval snapshot
-	 * when one exists, otherwise from the project terms. Net paid is payments
-	 * minus refunds from the payments ledger.
+	 * Lock the parent before reading the current approval and payment history.
 	 *
-	 * @param object      $project Project.
-	 * @param object|null $approval Approval.
-	 * @return array{satisfied: bool, due_cents: int, paid_cents: int, balance_cents: int, currency: string, payment_required: bool}
+	 * @param int $project_id Authorized project.
+	 * @phpstan-return FinancialState|null
 	 */
-	private static function compute_financial_state( object $project, ?object $approval ): array {
+	private static function lock_financial_state( int $project_id ): ?array {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
-
-		$currency = $approval ? (string) $approval->currency : (string) $project->currency;
-		$due      = $approval
-			? (int) $approval->total_price_cents
-			: (int) $project->base_price_cents;
-
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				'SELECT entry_type, amount_cents FROM %i WHERE project_id = %d',
-				Schema::table( 'payments' ),
-				(int) $project->id
-			)
-		);
-
-		$paid = 0;
-		foreach ( $rows as $row ) {
-			if ( 'payment' === (string) $row->entry_type ) {
-				$paid += (int) $row->amount_cents;
-			} elseif ( in_array( (string) $row->entry_type, array( 'refund_full', 'refund_partial' ), true ) ) {
-				$paid -= (int) $row->amount_cents;
-			}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize financial decisions on the live project row.
+		$project = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d FOR UPDATE', Schema::table( 'projects' ), $project_id ) );
+		if ( ! Security::statement_ok() || ! $project instanceof \stdClass || 'archived' === ( $project->status ?? null ) ) {
+			return null;
 		}
+		$revision = filter_var( $project->proofing_revision ?? null, FILTER_VALIDATE_INT );
+		if ( ! is_int( $revision ) || $revision < 1 ) {
+			return null;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Freeze the approval for the revision read under lock.
+		$approval = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE project_id = %d AND proofing_revision = %d FOR UPDATE', Schema::table( 'approvals' ), $project_id, $revision ) );
+		if ( ! Security::statement_ok() || ( null !== $approval && ! is_object( $approval ) ) ) {
+			return null;
+		}
+		return self::compute_financial_state( $project, $approval, true );
+	}
 
-		$balance  = $due - $paid;
-		$required = 1 === (int) $project->payment_required;
-
+	/**
+	 * Evaluate the same ledger for display, preflight and locked decisions.
+	 *
+	 * @param object      $project  Current project.
+	 * @param object|null $approval Current revision approval, if issued.
+	 * @param bool        $locked   Caller holds the project and approval locks.
+	 * @phpstan-return FinancialState|null
+	 */
+	private static function compute_financial_state( object $project, ?object $approval, bool $locked = false ): ?array {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$id       = filter_var( $project->id ?? null, FILTER_VALIDATE_INT );
+		$currency = $project->currency ?? null;
+		$required = filter_var( $project->payment_required ?? null, FILTER_VALIDATE_INT );
+		$hold     = filter_var( $project->partial_refund_hold ?? null, FILTER_VALIDATE_INT );
+		$due      = filter_var( null === $approval ? ( $project->base_price_cents ?? null ) : ( $approval->total_price_cents ?? null ), FILTER_VALIDATE_INT );
+		$approved = null === $approval ? null : filter_var( $approval->id ?? null, FILTER_VALIDATE_INT );
+		if ( ! is_int( $id ) || $id < 1 || ! is_string( $currency ) || ! preg_match( '/\A[A-Z]{3}\z/', $currency )
+			|| ! in_array( $required, array( 0, 1 ), true ) || ! in_array( $hold, array( 0, 1 ), true )
+			|| ! is_int( $due ) || $due < 0
+			|| ( null !== $approval && ( ! is_int( $approved ) || $approved < 1 || ( $approval->currency ?? null ) !== $currency ) ) ) {
+			return null;
+		}
+		$rows = $locked
+			? $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE project_id = %d ORDER BY id ASC FOR UPDATE', Schema::table( 'payments' ), $id ) )
+			: $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE project_id = %d ORDER BY id ASC', Schema::table( 'payments' ), $id ) );
+		if ( ! Security::statement_ok() || ! is_array( $rows ) ) {
+			return null;
+		}
+		$entries = array();
+		$paid    = 0;
+		$latest  = 0;
+		foreach ( $rows as $row ) {
+			if ( ! $row instanceof \stdClass || ( $row->currency ?? null ) !== $currency ) {
+				return null;
+			}
+			$amount = filter_var( $row->amount_cents ?? null, FILTER_VALIDATE_INT );
+			$entry  = filter_var( $row->id ?? null, FILTER_VALIDATE_INT );
+			$type   = $row->entry_type ?? null;
+			if ( ! is_int( $amount ) || $amount <= 0 || ! is_int( $entry ) || $entry <= $latest ) {
+				return null;
+			}
+			if ( 'payment' === $type && $amount <= PHP_INT_MAX - $paid ) {
+				$paid += $amount;
+			} elseif ( in_array( $type, array( 'refund_full', 'refund_partial' ), true ) && $amount <= $paid ) {
+				$paid -= $amount;
+			} else {
+				return null;
+			}
+			$latest    = $entry;
+			$entries[] = $row;
+		}
+		$satisfied = 0 === $required || $paid >= $due;
 		return array(
-			'satisfied'        => ! $required || $balance <= 0,
-			'due_cents'        => $due,
-			'paid_cents'       => $paid,
-			'balance_cents'    => $balance,
-			'currency'         => $currency,
-			'payment_required' => $required,
+			'approval_id'         => $approved,
+			'satisfied'           => $satisfied,
+			'due_cents'           => $due,
+			'paid_cents'          => $paid,
+			'balance_cents'       => $due - $paid,
+			'currency'            => $currency,
+			'payment_required'    => 1 === $required,
+			'partial_refund_hold' => 1 === $hold,
+			'latest_payment_id'   => $latest,
+			'is_release_eligible' => null !== $approved && 0 === $hold && $satisfied,
+			'entries'             => $entries,
 		);
 	}
 
@@ -2860,7 +2987,7 @@ final class Admin {
 		}
 		$dollars = (int) $m[1];
 		$cents   = isset( $m[2] ) ? (int) str_pad( $m[2], 2, '0' ) : 0;
-		return $dollars * 100 + $cents;
+		return $dollars > intdiv( PHP_INT_MAX - $cents, 100 ) ? null : $dollars * 100 + $cents;
 	}
 
 	/**
@@ -2984,6 +3111,8 @@ final class Admin {
 			'upload_done'          => array( 'success', __( 'Upload complete.', 'aperture-core' ) ),
 			'upload_partial'       => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
 			'proofing_reopened'    => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
+			'payment_conflict'     => array( 'error', __( 'The entry or hold change was refused. Review the current ledger before submitting again.', 'aperture-core' ) ),
+			'payment_uncertain'    => array( 'error', __( 'The payment change could not be confirmed. Check the ledger and audit history before retrying.', 'aperture-core' ) ),
 			'payment_recorded'     => array( 'success', __( 'Payment entry recorded.', 'aperture-core' ) ),
 			'hold_cleared'         => array( 'success', __( 'Partial refund hold cleared.', 'aperture-core' ) ),
 			'release_extended'     => array( 'success', __( 'Release expiry extended.', 'aperture-core' ) ),

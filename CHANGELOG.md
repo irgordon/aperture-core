@@ -4,6 +4,10 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Record each submitted manual payment form once. Open a fresh form for another installment.
+- Reject refunds above the settled balance and require a new review if the ledger changes before a hold is cleared.
+- Keep existing delivery active during a partial refund hold. A full refund revokes delivery together with the ledger entry.
+
 - Prevent competing setup requests from granting Studio access to two owners. The recorded owner can repair missing Studio capabilities on reactivation.
 - Freeze proof selections at approval and send the owner notification only after the approval and its receipt commit together.
 

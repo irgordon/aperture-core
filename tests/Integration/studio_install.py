@@ -580,8 +580,28 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
            {'entry_type':'refund_partial','amount':'1.00','reason':'Test hold'})
     hold = 'SELECT partial_refund_hold FROM wp_aperture_projects WHERE id=1'
     check(site.sql(hold) == '1','AUTH-01 partial refund creates hold')
+    if args.race_fpm:
+        from studio_races import require
+        held_expiry = site.sql(expiry)
+        delivery = device()
+        hub = submit(delivery, delivery.get(fresh), 'continue')
+        download = submit(delivery, hub, 'download_zip')
+        require(download.headers.get('content-type')=='application/zip',
+                'existing ZIP remains downloadable during a partial hold')
+        submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',{'extend_days':'2'},op='extend')
+        require(site.sql(expiry)==held_expiry, 'extension blocked during partial hold')
     submit(owner,owner.get(payment_url),'aperture_clear_hold')
     check(site.sql(hold) == '0','AUTH-01 owner clears the hold')
+    if args.race_fpm:
+        from studio_races import refund_delivery
+        refund_delivery(site, args.race_fpm, owner, payment_url)
+        require(submit(delivery, hub, 'download_zip', follow=False).status_code==403,
+                'full refund immediately denies existing delivery session')
+        delivery.close()
+        # Re-establish live delivery for the unchanged reopen regression.
+        submit(owner,owner.get(payment_url),'aperture_record_payment',{'amount':'50.00','reason':'Fixture resettled'})
+        submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
+        require(bool(site.sql(expiry)), 'reopen fixture has an active release')
     submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
     check(site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1') == '2'
           and site.sql(expiry) == '', 'AUTH-01 owner reopens proofing and retires the previous release')
@@ -905,6 +925,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(site.sql("SELECT COUNT(*) FROM wp_aperture_assets WHERE asset_kind='final'")=='1','Match approved proof to final')
             r=owner.get(pr+'&tab=release')
             check(not soup(r).xpath('//input[@value="aperture_release_project"]'),'Release blocked before payment')
+            if args.race_fpm:
+                from studio_races import financial_races
+                financial_races(site, args.race_fpm, owner, pr+'&tab=payments')
             r=owner.get(pr+'&tab=payments')
             r=submit(owner,r,'aperture_record_payment',{'amount':'50.00','reason':'Fixture payment'})
             check(site.sql('SELECT amount_cents FROM wp_aperture_payments')=='5000','Record manual payment')
