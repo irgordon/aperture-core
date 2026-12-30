@@ -46,11 +46,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.3', '8.4', '8.5', '8.6']
+        php: ['8.4', '8.5', '8.6']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
@@ -66,10 +67,11 @@ jobs:
           composer install --no-interaction --prefer-dist --no-progress --no-scripts
           composer check-platform-reqs
           git diff --exit-code -- composer.json composer.lock
-      - name: Syntax, WordPress standards, static analysis and unit tests
+      - name: Studio syntax, WordPress standards and static analysis
         run: |
           git ls-files -z -- '*.php' | xargs -0 -n1 php -l
-          composer check
+          node --check studio/assets/admin.js
+          python3 .github/ci/studio-static.py
           git diff --exit-code
 
   wordpress:
@@ -81,7 +83,7 @@ jobs:
       matrix:
         include:
           - database: mysql
-            php: '8.3'
+            php: '8.4'
           - database: mariadb
             php: '8.6'
     steps:
@@ -102,29 +104,13 @@ jobs:
           coverage: none
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
-      - name: Install, exercise access rules and restore a disposable site
+          python-version: '3.13'
+      - name: Install and test the packaged Studio plugin
         env:
           DATABASE: ${{ matrix.database }}
-          APERTURE_CHROMIUM: /usr/bin/google-chrome
         run: |
           export PATH="/usr/sbin:$PATH"
           bash .github/ci/wordpress.sh "$DATABASE"
-
-  experiments:
-    name: Synthetic storage and TIFF checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Run isolated CLI probes without network access
-        run: |
-          docker build -t aperture-lab - < .github/ci/Upload.Dockerfile
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --memory 512m --pids-limit 64 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
-            --mount "type=bind,src=$PWD/tests/Integration/Upload,dst=/lab,readonly" aperture-lab
 
   package:
     outputs:
@@ -151,7 +137,7 @@ jobs:
     name: Development gate
     outputs:
       digest: ${{ needs.package.outputs.digest }}
-    needs: [source, php, wordpress, experiments, package]
+    needs: [source, php, wordpress, package]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -162,7 +148,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
-          expected = {"source", "php", "wordpress", "experiments", "package"}
+          expected = {"source", "php", "wordpress", "package"}
           results = {job: item["result"] for job, item in json.loads(os.environ["RESULTS"]).items()}
           print(results)
           if results != dict.fromkeys(expected, "success"):
