@@ -6,10 +6,17 @@ The first complete [Studio snapshot](https://github.com/irgordon/aperture-core/t
 
 Original supplied ZIP SHA-256 — `02c04481d687ba9462e6e51f33a557b235ca1671863305e72f9182d2af99665b`.
 
-### Changes since the initial import
+### Photographer workflow
+
+- Review private proofs and matched finals side by side in WordPress. Open photographs in the lightbox and filter the gallery by client selection, comments or missing finals.
+- Upload proofs one at a time from a batch, with progress and cancellation for each file. Use **Check & Retry** on the same page to verify an interrupted upload before saving another copy. Studio checks the configured size limit, WordPress upload limit and available memory.
+- Studio owners can remove up to 50 unapproved proofs at a time. Studio skips proofs with client activity, attached finals or release references. It deletes files only after confirming the database change.
+- Drop edited finals into **Match Finals** and review matches to approved proofs before uploading. Studio matches unique filename stems regardless of case or extension. Assign ambiguous or unmatched files manually and confirm replacements.
+- If another tab changes a match while a batch is waiting, Studio stops that file and asks you to refresh. Other files continue uploading one at a time.
+
+### Installation, authorization and transactions
 
 The [installation](docs/adr/0016-studio-install-integrity.md), [authorization](docs/adr/0019-studio-authorization.md) and [transaction](docs/adr/0020-studio-transactions.md) changes retain the nine-table schema. The build now packages Studio directly from the same 11 runtime paths.
-
 
 - Check private media against asset and release records before disposable uninstall. Both cold runs and the local HTTPS walkthrough found no temporary or orphan files. [ADR 0020](docs/adr/0020-studio-transactions.md) records the local results and outstanding production host checks, including MySQL 8, persistent caching and abrupt worker termination.
 
