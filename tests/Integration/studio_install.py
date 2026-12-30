@@ -1,13 +1,15 @@
 import argparse, sys, os, secrets, tempfile, subprocess as sp, shutil, re, io, json
+from contextlib import contextmanager
 from pathlib import Path
 from zipfile import ZipFile
+import hashlib, hmac
 import httpx
 from lxml import html
 from PIL import Image
 import numpy as np
 here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here))
-from lab import Site, execute, background, wait_ready
+from lab import MAIL_SINK, Site, execute, background, wait_ready
 parser=argparse.ArgumentParser(description="Disposable Studio installation and HTTP lifecycle regression")
 parser.add_argument('--wordpress',type=Path,required=True,help='Official WordPress 7.2 ZIP')
 parser.add_argument('--db-basedir',type=Path,help='Optional MariaDB basedir')
@@ -34,7 +36,557 @@ def submit(s,r,action,fields=None,files=None,follow=True,op=None):
             data[i.get('name')]=selected[0].get('value','') if selected else ''
         else: data[i.get('name')]=i.get('value',i.text_content() if i.tag=='textarea' else '')
     data.update(fields or {})
-    return s.post(f.get('action'),data=data,files=files,follow_redirects=follow,timeout=30)
+    headers = {'Origin':'null','Sec-Fetch-Site':'same-origin'} if not action.startswith('aperture_') else {'Origin':site.base}
+    return s.post(f.get('action'),headers=headers,data=data,files=files,follow_redirects=follow,timeout=30)
+
+
+def private_headers(response, label):
+    cache = response.headers.get('cache-control','')
+    check('private' in cache and 'no-store' in cache
+          and response.headers.get('x-content-type-options')=='nosniff'
+          and response.headers.get('referrer-policy')=='no-referrer','AUTH-19 '+label)
+
+
+def issued_link(owner, response, project, kind):
+    page = soup(response)
+    links = page.xpath('//textarea[@id="client-link" and @readonly]/text()')
+    back = page.xpath('//a/@href')
+    check(len(links)==1 and not response.history and 'location' not in response.headers and back==[project],
+          'AUTH-22 private POST response and clean return for '+kind)
+    link = links[0]
+    token = httpx.URL(link).params['token'].split('.')[0]
+    private_headers(response,kind)
+    rows = site.sql("SELECT option_name, option_value FROM wp_options")
+    check('ap_inv_link_' not in rows and 'ap_dl_link_' not in rows and token not in rows,
+          'AUTH-22 options before project reload '+kind)
+    later = owner.get(project)
+    check(later.status_code==200 and token not in later.text and token not in str(response.headers)
+          and token not in site.sql('SELECT option_value FROM wp_options')
+          and token not in site.sql('SELECT * FROM wp_aperture_audit')
+          and not (site.tmp/'link-write').exists(),
+          'AUTH-22 no bearer in storage, cache writes, audit or later views for '+kind)
+    return link
+
+def unavailable_media(path, request, label):
+    saved = path.with_suffix('.saved')
+    outside = site.tmp/'outside.jpg'
+    outside.write_bytes(b'outside-private-root')
+    count = 'SELECT download_count FROM wp_aperture_releases WHERE id=1'
+    initial = site.sql(count)
+    path.rename(saved)
+    try:
+        for mode in ('missing','directory','symlink'):
+            if mode=='directory':
+                path.mkdir()
+            if mode=='symlink':
+                path.rmdir()
+                path.symlink_to(outside)
+            response = request()
+            check(response.status_code==404 and outside.read_bytes() not in response.content
+                  and str(site.tmp) not in response.text and site.sql(count)==initial,
+                  'AUTH-18/21 '+label+' '+mode+' denied without disclosure or charge')
+    finally:
+        if not path.is_symlink() and path.is_dir():
+            path.rmdir()
+        else:
+            path.unlink(missing_ok=True)
+        saved.rename(path)
+        outside.unlink()
+
+def device():
+    return httpx.Client(trust_env=False, follow_redirects=True, timeout=30)
+
+def post_portal(session, action, route='portal', **fields):
+    return session.post(site.base+'/?aperture='+route, headers={'Origin':site.base},
+                        data={'aperture_action':action, **fields}, follow_redirects=False)
+
+def last_mail():
+    return json.loads((site.tmp/'mail.jsonl').read_text().splitlines()[-1])['message']
+
+def denial(response, label, reason=None, status=403):
+    if response.status_code != status or response.content != b'Request denied.':
+        raise AssertionError((label, response.status_code))
+    if reason:
+        result = site.sql("SELECT reason_code FROM wp_aperture_audit WHERE outcome='deny' ORDER BY id DESC LIMIT 1")
+        if result != reason:
+            raise AssertionError((label, result))
+    check('no-store' in response.headers['cache-control'], label)
+
+def session_id(session):
+    version, secret, gid, purpose, rid = session.cookies['aperture_session'].split('.')
+    digest = hashlib.sha256(f'ap_sess_v1|{secret}|{gid}|{purpose}|{rid}'.encode()).hexdigest()
+    row = site.sql(f"SELECT id FROM wp_aperture_tokens WHERE token_hash='{digest}' AND purpose='session'")
+    if version != 'v1' or not row.isdecimal():
+        raise AssertionError('Missing domain-bound session')
+    return int(row)
+
+def state():
+    tables = ('projects','clients','assets','releases','tokens','payments','approvals','selections')
+    return site.sql(''.join(f'SELECT * FROM wp_aperture_{t} ORDER BY id;' for t in tables)
+                    + "SELECT option_name,option_value FROM wp_options WHERE option_name LIKE 'aperture_%' ORDER BY option_name")
+
+def csrf_matrix(session, page, actions, other=None):
+    """Replay rendered forms and verify redacted denials in request order."""
+    before = state()
+    last = int(site.sql('SELECT COALESCE(MAX(id),0) FROM wp_aperture_audit'))
+    reasons = []
+    key = 'aperture_csrf'
+    label = ', '.join(actions)
+    def reject(response, reason, code=403):
+        body = b'' if response.request.method=='HEAD' else b'Request denied.'
+        if (response.status_code != code or response.content != body or 'set-cookie' in response.headers
+                or 'no-store' not in response.headers.get('cache-control','')):
+            raise AssertionError((label, reason, response.status_code))
+        reasons.append(reason)
+    for action in actions:
+        form = soup(page).xpath('//form[.//input[@name="aperture_action" and @value=$a]]',a=action)[0]
+        url = form.get('action')
+        data = {i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')}
+        def post(payload, headers):
+            return session.post(url, data=payload, headers=headers, follow_redirects=False)
+        for method in ('GET','HEAD'):
+            response = session.request(method,url+'&aperture_action='+action,follow_redirects=False)
+            reject(response,'invalid_method',405)
+        for headers in ({'Origin':'https://foreign.example'}, {'Referer':'https://foreign.example/'},
+                        {'Origin':'null','Sec-Fetch-Site':'cross-site'}):
+            reject(post(data,headers),'invalid_origin')
+        if action == 'continue':
+            check(key not in data and page.headers['referrer-policy']=='no-referrer',
+                  'AUTH-14 link exchange requires origin without pre-session CSRF')
+            continue
+        values = form.xpath('.//input[@type="hidden" and @name="aperture_csrf"]/@value')
+        secret = session.cookies['aperture_session'].split('.')[1]
+        sid = session_id(session)
+        expected = hmac.new(secret.encode(),f'ap_csrf_v1|{sid}'.encode(),hashlib.sha256).hexdigest()
+        stored = site.sql(f'SELECT csrf_hash FROM wp_aperture_tokens WHERE id={sid}')
+        check(values==[expected] and stored==hashlib.sha256(expected.encode()).hexdigest()
+              and not session.cookies.get(key) and expected not in url,
+              'AUTH-12 session-derived hidden field and stored digest '+action)
+        data.pop(key)
+        origin = {'Origin':site.base}
+        changed = ('a' if expected[0]!='a' else 'b') + expected[1:]
+        reject(post(data,origin),'csrf_missing')
+        reject(post({**data,key:''},origin),'csrf_missing')
+        reject(post({**data,key:'invalid'},origin),'csrf_mismatch')
+        reject(post({**data,key:changed},origin),'csrf_mismatch')
+        reject(post(data,{**origin,'Cookie':f"aperture_session={session.cookies['aperture_session']}; {key}={expected}"}),'csrf_missing')
+        reject(post(data,{**origin,'X-Aperture-CSRF':changed}),'csrf_mismatch')
+        reject(post({**data,key:expected},{**origin,'X-Aperture-CSRF':changed}),'csrf_mismatch')
+        if other is not None:
+            foreign = soup(other).xpath('//input[@name="aperture_csrf"]/@value')[0]
+            reject(post({**data,key:foreign},origin),'csrf_mismatch')
+            check(foreign != expected,'AUTH-13 second session rejects first session token '+action)
+    events = site.sql(f"SELECT reason_code FROM wp_aperture_audit WHERE id>{last} AND outcome='deny' "
+                      "AND actor_ref='wp:0' AND action_key='request.denied' AND subject_ref='studio:0' ORDER BY id")
+    check(events.splitlines()==reasons, f'AUTH-23 {label} redacted denials in order ({len(reasons)})')
+    check(state()==before,'AUTH-12/14/15 no business, session or allowance changes for '+label)
+
+@contextmanager
+def stored_value(table, row_id, column, value):
+    """Change only synthetic fixture metadata. Never reset allowances or audit rows."""
+    target = f"wp_aperture_{table}"
+    original = site.sql(f"SELECT HEX({column}) FROM {target} WHERE id={row_id}")
+    try:
+        site.sql(f"UPDATE {target} SET {column}=UNHEX('{value.encode().hex()}') WHERE id={row_id}")
+        yield
+    finally:
+        site.sql(f"UPDATE {target} SET {column}=UNHEX('{original}') WHERE id={row_id}")
+
+
+def delivery_paths(download, page, final_id):
+    root = site.tmp/'private'
+    manifest = json.loads(bytes.fromhex(site.sql('SELECT HEX(manifest_json) FROM wp_aperture_releases WHERE id=1')))
+    entry = next(item for item in manifest if item['final_asset_id']==int(final_id))
+    count = 'SELECT download_count FROM wp_aperture_releases WHERE id=1'
+
+    def rejected(action, label, reason='storage_containment_denied'):
+        last = int(site.sql('SELECT MAX(id) FROM wp_aperture_audit'))
+        response = submit(download,page,action,follow=False)
+        events = site.sql(f"SELECT outcome,reason_code FROM wp_aperture_audit WHERE id>{last} ORDER BY id")
+        check(response.status_code==404 and response.content==b'Request denied.'
+              and site.sql(count)=='0' and events=='deny\t'+reason,
+              'AUTH-18/21 '+label+' denied without charge or transfer start')
+
+    for key in ('finals/p2/foreign.jpg','finals/p10/prefix.jpg','originals/p1/wrong.jpg'):
+        target = root/key
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes(b'synthetic private file')
+        entry['derivative_rel_path'] = key
+        with stored_value('releases',1,'manifest_json',json.dumps(manifest)):
+            if key.startswith('finals/p2/'):
+                rejected('download_file','manifest and asset disagree','manifest_mismatch')
+            with stored_value('assets',final_id,'derivative_rel_path',key):
+                rejected('download_file','matching asset and manifest in '+str(Path(key).parent))
+
+    for key in ('archives/p2/foreign.zip','archives/p10/prefix.zip','finals/p1/wrong.zip'):
+        target = root/key
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes(b'synthetic private archive')
+        with stored_value('releases',1,'zip_rel_path',key):
+            rejected('download_zip','archive in '+str(Path(key).parent))
+
+
+def grant_matrix(invited, invite, link, proof_url):
+    """Keep the original invitation session open while a separate download grant is active."""
+    portal = site.base+'/?aperture=portal'
+    bearer = httpx.URL(link).params['token']
+    secret, rid = bearer.split('.')
+    digest = hashlib.sha256(f'ap_dl_v1|{secret}|{rid}'.encode()).hexdigest()
+    grant_id = int(site.sql(f"SELECT id FROM wp_aperture_tokens WHERE token_hash='{digest}' AND purpose='download'"))
+    check(len(secret)==64 and rid=='1' and grant_id>0, 'AUTH-08 issued bearer binds the exact release')
+    invite_csrf = soup(invited.get(portal)).xpath('//input[@name="aperture_csrf"]/@value')[0]
+    denial(post_portal(invited,'download_zip','download',release_id=rid,aperture_csrf=invite_csrf),
+           'AUTH-07 invitation cannot inherit a live download grant')
+    check('download_zip' not in invited.get(portal).text,'AUTH-07 invitation hub hides download controls')
+    with device() as guest:
+        bad = secret+'.2'
+        invalid = guest.get(link.replace(bearer,bad))
+        check(invalid.status_code==404 and 'Fixture portrait' not in invalid.text and not guest.cookies,
+              'AUTH-08 altered release ID has a generic landing without cookies')
+        for token in (bad, secret+'.01', secret, httpx.URL(invite).params['token']):
+            denial(post_portal(guest,'continue','download',token=token),'AUTH-07/08 reject incorrect download credential','invalid_grant')
+        denial(post_portal(guest,'continue',token=bearer),'AUTH-07 reject download bearer on invite route','invalid_grant')
+        for column, value in [('expires_at',"'2000-01-01 00:00:00'"),('revoked_at','UTC_TIMESTAMP()'),('consumed_at','UTC_TIMESTAMP()')]:
+            site.sql(f'UPDATE wp_aperture_tokens SET {column}={value} WHERE id={grant_id}')
+            response = guest.get(link)
+            check(response.status_code==404 and response.content==invalid.content,
+                  'AUTH-09 same failure landing for '+column)
+            denial(post_portal(guest,'continue','download',token=bearer),'AUTH-09 exchange refuses '+column,'invalid_grant')
+            site.sql(f"UPDATE wp_aperture_tokens SET {column}="+("DATE_ADD(UTC_TIMESTAMP(),INTERVAL 20 DAY)" if column=='expires_at' else "NULL")+f" WHERE id={grant_id}")
+    with device() as download:
+        original_expiry = site.sql('SELECT expires_at FROM wp_aperture_releases WHERE id=1')
+        site.sql('UPDATE wp_aperture_releases SET expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 2 HOUR) WHERE id=1')
+        landing = download.get(link)
+        check('Fixture portrait' not in landing.text and 'Test Client' not in landing.text,'AUTH-09 landing withholds project and client names')
+        response = submit(download,landing,'continue',follow=False)
+        check(response.status_code==303 and 'token=' not in response.headers['location'],
+              'AUTH-08 grant exchange redirects to a clean URL')
+        sid = session_id(download)
+        check(site.sql(f'SELECT t.expires_at=r.expires_at FROM wp_aperture_tokens t JOIN wp_aperture_releases r ON r.id=1 WHERE t.id={sid}')=='1',
+              'AUTH-08 new session capped by earlier release expiry')
+        site.sql(f"UPDATE wp_aperture_releases SET expires_at='{original_expiry}' WHERE id=1")
+        denial(download.get(proof_url),'AUTH-07 download-only session cannot request proofs','grant_scope')
+        denial(post_portal(download,'download_zip','download',release_id=2),'AUTH-04 foreign release rejected','project_scope_denied')
+        downloads = download.get(portal)
+        csrf_matrix(download,downloads,['download_file','download_zip'])
+        token = soup(downloads).xpath('//input[@name="aperture_csrf"]/@value')[0]
+        denial(post_portal(download,'download_file','download',release_id=1,asset_id=1,aperture_csrf=token),
+               'AUTH-04 proof outside the final manifest rejected','project_scope_denied')
+        parts = download.cookies['aperture_session'].split('.')
+        for index, value in [(0,'v0'),(2,str(grant_id+1)),(3,'invite'),(4,'2'),(4,'01'),(2,'9'*19)]:
+            changed = parts.copy()
+            changed[index] = value
+            with device() as other:
+                other.cookies.set('aperture_session','.'.join(changed))
+                denial(other.get(portal),'AUTH-08 reject altered cookie component '+str(index),'no_valid_session')
+        for table, target, column, value, reset in [
+            ('tokens',sid,'consumed_at','UTC_TIMESTAMP()','NULL'),
+            ('tokens',sid,'revoked_at','UTC_TIMESTAMP()','NULL'),
+            ('tokens',sid,'expires_at',"'2000-01-01 00:00:00'","DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR)"),
+            ('tokens',grant_id,'revoked_at','UTC_TIMESTAMP()','NULL'),
+            ('releases',1,'download_count','max_downloads','0'),
+            ('releases',1,'revoked_at','UTC_TIMESTAMP()','NULL'),
+            ('clients',1,'erased_at','UTC_TIMESTAMP()','NULL')]:
+            site.sql(f'UPDATE wp_aperture_{table} SET {column}={value} WHERE id={target}')
+            denial(post_portal(download,'download_zip','download',release_id=1),
+                   f'AUTH-09/20 immediate denial for {table}.{column}','no_valid_session')
+            if table == 'clients':
+                denial(post_portal(download,'continue','download',token=bearer),
+                       'AUTH-09 erased client blocked before session creation','invalid_grant')
+            site.sql(f'UPDATE wp_aperture_{table} SET {column}={reset} WHERE id={target}')
+        check(site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='0',
+              'AUTH-20 negative requests preserve the download allowance')
+        for action,query in [('download_file',"SELECT derivative_rel_path FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1 ORDER BY id LIMIT 1"),
+                             ('download_zip','SELECT zip_rel_path FROM wp_aperture_releases WHERE id=1')]:
+            unavailable_media(site.tmp/'private'/site.sql(query),
+                              lambda:submit(download,downloads,action,follow=False),action)
+        final_id=site.sql("SELECT id FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1 LIMIT 1")
+        refused=invited.get(portal+'&aperture_action=proof&asset='+final_id)
+        check(refused.status_code==404 and refused.content==b'Request denied.','AUTH-05 invitation cannot stream a final as proof')
+        for kind in ('proof','final'):
+            key=site.sql("SELECT original_rel_path FROM wp_aperture_assets WHERE project_id=1 AND asset_kind='"+kind+"' LIMIT 1")
+            for session,scope in [(invited,'invitation'),(download,'delivery')]:
+                resp=session.get(portal+'&aperture_action=proof&asset='+key)
+                check(resp.status_code in (403,404) and resp.content==b'Request denied.',
+                      'AUTH-05 '+scope+' rejects original key for '+kind)
+        delivery_paths(download,downloads,final_id)
+        final = submit(download,downloads,'download_file',follow=False)
+        private_headers(final,'individual download')
+        check(final.status_code==200 and final.headers.get('Content-Type')=='image/jpeg'
+              and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='1',
+              'AUTH-12/14 valid individual download spends exactly one allowance')
+    old_id = int(invited.cookies['aperture_session'].split('.')[2])
+    site.sql(f'UPDATE wp_aperture_tokens SET revoked_at=UTC_TIMESTAMP() WHERE id={old_id}')
+    denial(invited.get(portal),'AUTH-08 originating invite revocation ends the session','no_valid_session')
+    return grant_id
+
+def replacement_matrix(old):
+    """Isolate release binding even if an old grant row has not been revoked."""
+    grant_id, link, old_cookie = old
+    site.sql(f'UPDATE wp_aperture_tokens SET revoked_at=NULL WHERE id={grant_id}')
+    with device() as previous:
+        previous.cookies.set('aperture_session',old_cookie)
+        denial(previous.get(site.base+'/?aperture=portal'),'AUTH-08 Release 1 session cannot access Release 2','no_valid_session')
+        denial(post_portal(previous,'continue','download',token=httpx.URL(link).params['token']),
+               'AUTH-08 Release 1 bearer cannot exchange for Release 2','invalid_grant')
+    site.sql(f'UPDATE wp_aperture_tokens SET revoked_at=UTC_TIMESTAMP() WHERE id={grant_id}')
+
+def portal_matrix(owner, admin, fixture, php):
+    """Use the reopened project and the staff-uploaded second proof."""
+    one = admin+'aperture-projects&project_id=1'
+    two = admin+'aperture-projects&project_id=2'
+    portal = site.base+'/?aperture=portal'
+    def publish(project):
+        submit(owner,owner.get(project),'aperture_publish_invite')
+        return re.search(r'http[^\s]+',last_mail()).group(0)
+    def code():
+        return re.search(r'\b[0-9]{6}\b',last_mail()).group()
+    with fixture.open('rb') as fh:
+        submit(owner,owner.get(one),'aperture_upload_assets',files={'assets[]':('new-round.jpg',fh,'image/jpeg')})
+    link = publish(one)
+    second = publish(two)
+    asset = int(site.sql("SELECT id FROM wp_aperture_assets WHERE project_id=2 AND asset_kind='proof' LIMIT 1"))
+    with device() as first, device() as a, device() as b:
+        home = submit(first,first.get(link),'continue')
+        check('Other studio job' not in home.text and 'new-round.jpg' in home.text,'AUTH-04 first gallery isolated after reopening')
+        denial(first.get(portal+'&project_id=2'),'AUTH-04 other gallery denied','project_scope_denied')
+        denial(first.get(portal+f'&aperture_action=proof&asset={asset}'),'AUTH-04 other project proof denied',status=404)
+        denial(submit(first,home,'select',{'asset_id':asset,'selected':'1'},follow=False),
+               'AUTH-04 foreign selection denied',status=404)
+        denial(post_portal(first,'approve',project_id=2,proofing_revision=2,confirm=1),
+               'AUTH-04 approval for foreign project denied','project_scope_denied')
+        denial(first.get(portal+'&aperture_action=proof&asset=1'),'AUTH-06 obsolete proof refused','revision_mismatch',status=404)
+        for action in ('select','approve'):
+            denial(post_portal(first,action,project_id=1,proofing_revision=1,confirm=1,asset_id=1),
+                   'AUTH-06 stale '+action+' form denied','revision_mismatch')
+        check(site.sql('SELECT COUNT(*) FROM wp_aperture_approvals')=='1' and
+              site.sql('SELECT COUNT(*) FROM wp_aperture_selections WHERE project_id=2 OR proofing_revision=2')=='0',
+              'AUTH-04/06 no foreign selection or approval written')
+        challenge_a = submit(a,a.get(second),'continue')
+        challenge_b = submit(b,b.get(second),'continue')
+        code_b = code()
+        csrf_matrix(b,challenge_b,['otp_verify','otp_resend','logout'],challenge_a)
+        check(all('otp_verify' in page.text and 'Other studio job' not in page.text and 'aperture_action=proof' not in page.text
+                  for page in (challenge_a,challenge_b)), 'AUTH-10 two devices see only OTP prompts')
+        sid_a, sid_b = session_id(a), session_id(b)
+        def challenge(sid):
+            owner_hash = hashlib.sha256(f'ap_otp_owner_v1|{sid}'.encode()).hexdigest()
+            return int(site.sql("SELECT id FROM wp_aperture_tokens WHERE purpose='otp' "
+                                f"AND csrf_hash='{owner_hash}' AND revoked_at IS NULL ORDER BY id DESC LIMIT 1"))
+        otp_a, otp_b = challenge(sid_a), challenge(sid_b)
+        check(otp_a != otp_b, 'AUTH-10 challenge ownership differs by session')
+        denial(a.get(portal+f'&aperture_action=proof&asset={asset}'),'AUTH-10 unverified proof access denied','otp_required')
+        for action in ('select','approve','download_file','download_zip'):
+            denial(post_portal(a,action),'AUTH-10 unverified '+action+' denied','otp_required')
+        denial(post_portal(a,'continue',token=code_b),'AUTH-07 OTP cannot redeem an invitation','invalid_grant')
+        challenge_a = submit(a,challenge_a,'otp_resend')
+        code_a = code()
+        new_a = challenge(sid_a)
+        check(new_a != otp_a and challenge(sid_b)==otp_b and site.sql(f'SELECT revoked_at IS NOT NULL FROM wp_aperture_tokens WHERE id={otp_a}')=='1',
+              'AUTH-10 resend replaces only device A challenge')
+        wrong = '000000' if code_a != '000000' else '999999'
+        for attempt in range(5):
+            attempt_response = submit(a,challenge_a,'otp_verify',{'code':wrong},follow=False)
+            if attempt<4 and attempt_response.status_code!=302:
+                raise AssertionError('Unexpected OTP lockout before attempt five')
+        denial(attempt_response,'AUTH-10 fifth failure locks challenge','otp_locked')
+        denial(submit(a,challenge_a,'otp_verify',{'code':code_a},follow=False),
+               'AUTH-10 correct code after lockout denied','otp_locked')
+        check(site.sql(f'SELECT attempt_count FROM wp_aperture_tokens WHERE id={new_a}')=='5' and
+              site.sql(f'SELECT attempt_count FROM wp_aperture_tokens WHERE id={otp_b}')=='0',
+              'AUTH-10 attempts bounded independently')
+        gallery = submit(b,challenge_b,'otp_verify',{'code':code_b})
+        check('Other studio job' in gallery.text and 'Fixture portrait' not in gallery.text and
+              site.sql(f'SELECT consumed_at IS NOT NULL FROM wp_aperture_tokens WHERE id={otp_b}')=='1',
+              'AUTH-10 device B verifies its original code after A locks')
+        denial(submit(b,challenge_b,'otp_verify',{'code':code_b},follow=False),
+               'AUTH-09/10 consumed OTP cannot be replayed')
+        gallery = submit(b,gallery,'select',{'selected':'1'})
+        submit(b,gallery,'approve',{'confirm':'1'})
+        with fixture.open('rb') as fh:
+            submit(owner,owner.get(two+'&tab=finals'),'aperture_upload_assets',files={'assets[]':('second.jpg',fh,'image/jpeg')})
+        submit(owner,owner.get(two+'&tab=release'),'aperture_release_project',follow=False)
+        rid = int(site.sql('SELECT id FROM wp_aperture_releases WHERE project_id=2'))
+        denial(post_portal(first,'download_zip','download',release_id=rid),
+               'AUTH-04 foreign issued ZIP rejected','project_scope_denied')
+        saved = first.cookies['aperture_session']
+        sid = session_id(first)
+        logged_out = submit(first,home,'logout',follow=False)
+        check(logged_out.status_code==302 and not first.cookies.get('aperture_session') and not first.cookies.get('aperture_csrf')
+              and site.sql(f'SELECT revoked_at IS NOT NULL FROM wp_aperture_tokens WHERE id={sid}')=='1',
+              'AUTH-09 logout revokes the session and clears both cookies')
+        first.cookies.set('aperture_session',saved)
+        denial(first.get(portal),'AUTH-09 logged-out cookie replay denied','no_valid_session')
+        active = "FROM wp_aperture_tokens WHERE client_id=2 AND revoked_at IS NULL AND consumed_at IS NULL"
+        check(site.sql('SELECT COUNT(DISTINCT purpose) '+active)=='4','AUTH-09 all four purposes present before privacy erasure')
+        result = php("""require 'wp-load.php';$handlers=apply_filters('wp_privacy_personal_data_erasers',array());
+            $result=$handlers['aperture-core']['callback']('other@example.org',1);echo (int)$result['done'].','.$result['items_retained'];""")
+        check(result=='1,1', 'AUTH-09 eraser reports only the second client approval as retained')
+        check(site.sql('SELECT COUNT(*) '+active)=='0' and
+              site.sql('SELECT erased_at IS NOT NULL FROM wp_aperture_clients WHERE id=2')=='1',
+              'AUTH-09 registered eraser revokes all four purposes and marks the client erased')
+        denial(b.get(portal),'AUTH-09 erasure terminates verified device B','no_valid_session')
+        denial(a.get(portal),'AUTH-09 erasure terminates pending device A','no_valid_session')
+
+def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
+    """Exercise real admin-post and menu dispatch with separate WordPress sessions."""
+    roles = {'other':'administrator', 'helper':'aperture_staff', 'reader':'subscriber', 'writer':'contributor'}
+    users = json.loads(php("""require 'wp-load.php';
+        $ids=array();
+        foreach(json_decode('%s',true) as $name=>$role){
+            $ids[$name]=wp_insert_user(array('user_login'=>$name,'user_pass'=>'%s','role'=>$role));
+        }
+        $user=get_userdata($ids['helper']);
+        $user->add_cap('aperture_manage_delivery');
+        update_user_meta($user->ID,'aperture_delivery_grant','1');
+        echo json_encode($ids);""" % (json.dumps(roles), pw)))
+    sessions = {}
+    for name in roles:
+        session = httpx.Client(trust_env=False,timeout=25)
+        login = session.post(site.base+'/wp-login.php', data={'log':name,'pwd':pw,'wp-submit':'Log In'})
+        check(login.status_code == 302 and any(k.startswith('wordpress_logged_in_') for k in session.cookies),
+              'Fixture login '+roles[name])
+        sessions[name] = session
+    other, staff = sessions['other'], sessions['helper']
+    actions = ('claim_owner onboarding_owner onboarding_identity onboarding_storage onboarding_finish '
+               'save_settings create_project update_assignment upload_assets publish_invite reopen_proofing '
+               'record_payment clear_hold release_project manage_release').split()
+    registered = re.findall(r"'aperture_(\w+)'\s*=> array\( self::class, 'handle_", (source/'includes/class-admin.php').read_text())
+    check(len(registered) == 15 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
+    projects = admin+'aperture-projects'
+    detail = projects+'&project_id=1'
+    screens = [projects, detail, projects+'&action=new', admin+'aperture-project-new',
+               admin+'aperture-settings', admin+'aperture-setup']
+    def deny(session, action, reason='capability_denied', method='POST', origin=None, **fields):
+        url = post_url+'?action=aperture_'+action if method != 'READ' else action
+        response = session.request('GET' if method == 'READ' else method, url, data=fields,
+                                   headers={'Origin':origin or site.base}, follow_redirects=False, timeout=25)
+        if (response.status_code != (405 if reason == 'invalid_method' else 403)
+                or response.content != (b'' if method == 'HEAD' else b'Request denied.')
+                or 'no-store' not in response.headers.get('cache-control','')):
+            raise AssertionError((action,method,response.status_code))
+        reasons.append(reason)
+        return response.content
+    def nonce(response, action, op=None):
+        for form in soup(response).xpath('//form'):
+            if form.xpath('.//input[@name="action" and @value=$a]',a='aperture_'+action) and (
+                    not op or form.xpath('.//input[@name="op" and @value=$o]',o=op)):
+                return form.xpath('.//input[@name="_wpnonce"]/@value')[0]
+        raise AssertionError('Missing nonce for '+action)
+    def start():
+        reasons.clear()
+        return state(), int(site.sql('SELECT MAX(id) FROM wp_aperture_audit'))
+    def verify(snapshot, label):
+        before, last = snapshot
+        events = site.sql(f"SELECT reason_code FROM wp_aperture_audit WHERE id>{last} AND outcome='deny' "
+                          "AND action_key='request.denied' AND subject_ref='studio:0' ORDER BY id")
+        check(events.splitlines() == reasons, f'AUTH-23 {label} audited in order ({len(reasons)} denials)')
+        check(state() == before, label+' preserves all eight business tables and Studio options')
+    reasons = []
+    submit(owner,owner.get(detail),'aperture_update_assignment',{'assigned_staff_id':str(users['helper'])})
+    release_nonce = nonce(staff.get(detail+'&tab=release'),'release_project')
+    check(bool(release_nonce),'AUTH-02 assigned staff with delivery grant can prepare initial release')
+    yield  # Owner delivers and revokes the gallery using the original workflow.
+    snapshot = start()
+    deny(staff,'release_project','project_scope_denied',project_id=1,_wpnonce=release_nonce)
+    for name in ('reader','writer'):
+        prior = len(reasons)
+        for action in actions:
+            deny(sessions[name],action)
+        for url in screens:
+            deny(sessions[name],url,method='READ')
+        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 15 actions and six screen routes')
+    for method in ('GET','HEAD'):
+        prior = len(reasons)
+        for action in actions:
+            deny(owner,action,'invalid_method',method=method)
+        check(len(reasons)-prior == len(actions),'AUTH-15 '+method+' rejected across all actions')
+    for url in screens:
+        deny(other,url,method='READ')
+    for action in actions:
+        deny(other,action,project_id=1)
+    deny(owner,'save_settings','origin',origin='https://foreign.example')
+    check(owner.get(admin+'aperture-settings').status_code == 200,'AUTH-01 owner retains settings access')
+    for action in actions[:5]:
+        deny(owner,action)
+    wrong = nonce(owner.get(admin+'aperture-project-new'),'create_project')
+    for action in actions[5:]:
+        fields = dict(project_id=1,asset_kind='proof',release_id=1,op='restore')
+        deny(owner,action,'nonce_invalid',**fields)
+        deny(owner,action,'nonce_invalid',_wpnonce='invalid',**fields)
+        cross = nonce(owner.get(admin+'aperture-settings'),'save_settings') if action == 'create_project' else wrong
+        deny(owner,action,'nonce_invalid',_wpnonce=cross,**fields)
+    verify(snapshot,'AUTH-01/03/11/15 administrator, role, method and nonce gates')
+
+    # A second project gives the SQL list and object-scoped nonces real foreign rows.
+    submit(owner,owner.get(admin+'aperture-project-new'),'aperture_create_project',
+           {'title':'Other studio job','client_name':'Other Client','client_email':'other@example.org','payment_required':'0','require_otp':'1'})
+    listing = staff.get(projects)
+    check(listing.status_code == 200 and 'Fixture portrait' in listing.text and 'Other studio job' not in listing.text,
+          'AUTH-02 assigned staff list scoped to one of two projects')
+    page = staff.get(detail)
+    check(page.status_code == 200 and all(x not in page.text for x in
+          ['aperture_update_assignment','aperture_publish_invite','aperture_record_payment','Balance:','tab=payments']),
+          'AUTH-02 assigned staff detail omits owner controls and balances')
+    second = projects+'&project_id=2'
+    submit(owner,owner.get(second),'aperture_update_assignment',{'assigned_staff_id':str(users['helper'])})
+    proof_page = staff.get(second)
+    proof_nonce = nonce(proof_page,'upload_assets')
+    final_page = staff.get(detail+'&tab=finals')
+    final_nonce = nonce(final_page,'upload_assets')
+    restore = nonce(owner.get(detail+'&tab=release'),'manage_release','restore')
+    snapshot = start()
+    for action in ('save_settings','create_project','update_assignment','publish_invite','reopen_proofing','record_payment','clear_hold'):
+        deny(staff,action,project_id=1)
+    deny(staff,'manage_release',project_id=1,release_id=1,op='restore')
+    deny(owner,'manage_release',project_id=1,release_id=1,op='unknown',_wpnonce=restore)
+    for op, rid in [('extend',1),('restore',2)]:
+        deny(owner,'manage_release','nonce_invalid',project_id=1,release_id=rid,op=op,_wpnonce=restore)
+    for url in screens[2:]+[detail+'&tab=payments']:
+        deny(staff,url,method='READ')
+    deny(staff,projects+'&project_id=999999','assignment_denied',method='READ')
+    deny(owner,projects+'&project_id=999999','project_scope_denied',method='READ')
+    deny(staff,'upload_assets','nonce_invalid',project_id=1,asset_kind='proof',_wpnonce=proof_nonce)
+    deny(staff,'upload_assets','nonce_invalid',project_id=1,asset_kind='final',parent_asset_id=2,_wpnonce=final_nonce)
+    verify(snapshot,'AUTH-02/11 assignment, payment, restoration and object binding')
+    for kind, response, pid in [('final',final_page,1),('proof',proof_page,2)]:
+        count = int(site.sql(f"SELECT COUNT(*) FROM wp_aperture_assets WHERE project_id={pid} AND asset_kind='"+kind+"'"))
+        with fixture.open('rb') as fh:
+            submit(staff,response,'aperture_upload_assets',files={'assets[]':('staff.jpg',fh,'image/jpeg')})
+        check(int(site.sql(f"SELECT COUNT(*) FROM wp_aperture_assets WHERE project_id={pid} AND asset_kind='"+kind+"'")) == count+1,
+              'AUTH-02 assigned staff uploads '+kind)
+    submit(owner,owner.get(detail),'aperture_update_assignment',{'assigned_staff_id':'0'})
+    submit(owner,owner.get(second),'aperture_update_assignment',{'assigned_staff_id':'0'})
+    snapshot = start()
+    deny(staff,detail,'assignment_denied',method='READ')
+    deny(staff,'upload_assets','assignment_denied',project_id=2,asset_kind='proof',_wpnonce=proof_nonce)
+    verify(snapshot,'AUTH-02 unassignment invalidates access even with a valid nonce')
+    restored = submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',op='restore',follow=False)
+    fresh = issued_link(owner,restored,detail+'&tab=release','restoration')
+    check(fresh!=old[1] and owner.get(fresh).status_code==200,'AUTH-22 restored grant opens a new landing')
+    check(site.sql("SELECT COUNT(*),SUM(revoked_at IS NULL) FROM wp_aperture_releases WHERE project_id=1") == '2\t1',
+          'AUTH-01 owner restores access with a fresh release and preserves revocation')
+    submit(owner,owner.get(admin+'aperture-settings'),'aperture_save_settings',{'watermark_text':'UPDATED'})
+    check('UPDATED' in site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_settings'"),
+          'AUTH-01 owner can update settings')
+    replacement_matrix(old)
+    expiry = "SELECT expires_at FROM wp_aperture_releases WHERE project_id=1 AND revoked_at IS NULL"
+    prior_expiry = site.sql(expiry)
+    submit(owner,owner.get(detail+'&tab=release'),'aperture_manage_release',{'extend_days':'2'},op='extend')
+    check(site.sql(expiry) > prior_expiry, 'AUTH-01 owner extends the restored release')
+    payment_url = detail+'&tab=payments'
+    submit(owner,owner.get(payment_url),'aperture_record_payment',
+           {'entry_type':'refund_partial','amount':'1.00','reason':'Test hold'})
+    hold = 'SELECT partial_refund_hold FROM wp_aperture_projects WHERE id=1'
+    check(site.sql(hold) == '1','AUTH-01 partial refund creates hold')
+    submit(owner,owner.get(payment_url),'aperture_clear_hold')
+    check(site.sql(hold) == '0','AUTH-01 owner clears the hold')
+    submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
+    check(site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1') == '2'
+          and site.sql(expiry) == '', 'AUTH-01 owner reopens proofing and retires the previous release')
+    for session in sessions.values():
+        session.close()
+
 with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
     site=Site(Path(temp),source,False,False)
     cmd=['--no-defaults','--datadir='+temp+'/data']
@@ -48,7 +600,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         plugin=site.root/'wp-content/plugins/aperture-core'
         shutil.copytree(source,plugin)
         pw=secrets.token_hex(18)
-        def php(code,*options):return execute('php','-d','sendmail_path=/bin/true',*options,'-r',code,cwd=site.root)
+        def php(code,*options):return execute('php','-d',MAIL_SINK,*options,'-r',code,cwd=site.root)
         out=php("define('WP_INSTALLING',true);require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/upgrade.php';wp_install('Test','tester','tester@example.org',false,'','"+pw+"');")
         activation="require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/plugin.php';wp_set_current_user(1);$r=activate_plugin('aperture-core/aperture.php');echo is_wp_error($r)?$r->get_error_message():'ACTIVE';"
         if args.unsupported_php:
@@ -134,15 +686,154 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         site.sql("UPDATE wp_options SET option_value='1.0.0' WHERE option_name='aperture_core_schema_version'")
         mail=site.root/'wp-content/mu-plugins/lab-mail.php'
         mail.write_text("<?php add_filter('pre_wp_mail', function($return,$atts){file_put_contents("+repr(str(site.tmp/'mail.jsonl'))+",json_encode($atts).PHP_EOL,FILE_APPEND);return true;},10,2);")
+        # Observe writes even when a transient is deleted before the next request.
+        cache = site.root/'wp-includes/cache.php'
+        code = cache.read_text()
+        probe = """
+    if ( preg_match( '/ap_(inv|dl)_link_|[?&]token=[a-f0-9]{64}/', $key . ( is_string( $data ) ? $data : '' ) ) ) {
+        touch( %s );
+    }
+""" % repr(str(site.tmp/'link-write'))
+        code, hooks = re.subn(r'function wp_cache_(?:add|set|replace)\([^)]*\)\s*\{',lambda m:m[0]+probe,code)
+        if hooks != 3:
+            raise RuntimeError('WordPress cache probe unavailable')
+        cache.write_text(code)
         # high-frequency synthetic image (not a real client photograph)
         fixture=site.tmp/'fixture.jpg'
         Image.fromarray(np.random.default_rng(420).integers(0,256,(2000,3000,3),dtype=np.uint8)).save(fixture,quality=94)
         check(fixture.stat().st_size>3*1024*1024,'Test JPEG >3 MiB: %.2f MiB'%(fixture.stat().st_size/1024**2))
+        # The offline fixture blocks WordPress.org. Avoid unrelated update
+        # warnings sending output before the first admin-post status header.
+        php("require 'wp-load.php';foreach(array('update_core','update_plugins','update_themes') as $key){set_site_transient($key,(object)array('last_checked'=>time(),'version_checked'=>get_bloginfo('version')));}")
         with site.web():
+            portal = site.base + '/?aperture=portal'
+            post_url = site.base + '/wp-admin/admin-post.php'
+            denied = "SELECT COUNT(*) FROM wp_aperture_audit WHERE outcome='deny'"
+            before = int(site.sql(denied))
+            with httpx.Client(trust_env=False, headers={'X-Forwarded-Proto':'https'}) as probe:
+                for verb, url in [('GET', portal), ('GET', portal+'&token=private-test'),
+                                  ('GET', portal+'&aperture_action=proof'),
+                                  ('POST', site.base+'/?aperture=download&aperture_action=download_zip')]:
+                    response = probe.request(verb, url)
+                    check(response.status_code == 403 and response.text == 'Request denied.'
+                          and 'set-cookie' not in response.headers
+                          and 'no-store' in response.headers['cache-control']
+                          and response.headers['referrer-policy'] == 'no-referrer',
+                          'HTTP blocked before private response or cookie '+verb+' '+url.split('?')[1].split('=')[-1])
+                check(int(site.sql(denied)) == before+4, 'Each HTTP refusal persists a denial')
+                check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE outcome='deny' ORDER BY id DESC LIMIT 4").splitlines()==['transport']*4,
+                      'AUTH-16 portal, bearer, proof and ZIP HTTP transport denials')
+                config = site.tmp/'transfer.php'
+                config.write_text("<?php define('APERTURE_CORE_ALLOW_LOOPBACK_HTTP', true);")
+                check(probe.get(portal, headers={'Host':'foreign.example'}).status_code == 403,
+                      'AUTH-17 loopback opt-in rejects foreign Host')
+                check(probe.post(post_url, data={'action':'aperture_create_project'}).status_code == 403 and
+                      site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE reason_code='authentication'") == '1',
+                      'Anonymous admin action denied and audited')
+                check(probe.head(portal).status_code == 405 and probe.get(portal+'&aperture_action=logout').status_code == 405,
+                      'HEAD and mutation GET rejected')
+                for headers in [{}, {'Origin':'null'}, {'Origin':'null','Sec-Fetch-Site':'same-site'},
+                                {'Origin':'null','Sec-Fetch-Site':'cross-site'}, {'Origin':site.base+':123'}, {'Origin':'null','Referer':site.base+'/'},
+                                {'Origin':site.base+'/'}, {'Referer':'https://foreign.example/'}]:
+                    check(probe.post(portal, headers=headers).status_code == 403, 'Reject invalid request provenance '+str(headers))
+                bootstrap = r"""require 'wp-load.php'; use ApertureCore\Security;
+                    $_SERVER['HTTP_HOST']=substr(WP_HOME,7); $_SERVER['REMOTE_ADDR']='192.0.2.10';"""
+                check(php(bootstrap+"echo (int)Security::transport_is_secure();") == '0', 'AUTH-17 reject remote peer on loopback Host')
+                check(php(bootstrap+r"""
+                    $_SERVER['REMOTE_ADDR']='127.0.0.1';
+                    $_SERVER['HTTP_REFERER']=WP_HOME.'/gallery';
+                    echo (int)Security::request_origin_is_valid();
+                    $_SERVER['HTTP_ORIGIN']=WP_HOME;
+                    echo (int)Security::request_origin_is_valid();
+                    $_SERVER['HTTP_ORIGIN']='http://127.0.0.1';
+                    echo (int)Security::request_origin_is_valid();
+                    add_filter('home_url',static fn()=> 'http://127.0.0.1:80/');
+                    $_SERVER['HTTP_HOST']='127.0.0.1';
+                    echo (int)Security::request_origin_is_valid();
+                    $_SERVER['HTTPS']='on';
+                    add_filter('home_url',static fn()=> 'https://example.org:443/studio/');
+                    foreach (array('https://example.org','https://example.org:443','https://example.org:8443','http://example.org') as $origin) {
+                        $_SERVER['HTTP_ORIGIN']=$origin;
+                        echo (int)Security::request_origin_is_valid();
+                    }""") == '11011100', 'Compare scheme, host and effective port including HTTPS defaults')
+                audit_log = site.tmp/'fallback.log'
+                count = site.sql(denied)
+                for fault in ["update_option('aperture_core_install_pending','1.0.0');",
+                              r"""add_filter('query',static fn($q)=>str_starts_with($q,'INSERT INTO ' . chr(96) . 'wp_aperture_audit') ? '' : $q);"""]:
+                    result = php(bootstrap+fault+"Security::deny('test_denial');",'-d','error_log='+str(audit_log))
+                    check(result == 'Request denied.' and site.sql(denied) == count and
+                          audit_log.read_text().count('Aperture: request denied, audit unavailable.') == 1,
+                          'Paused or failed audit writes yield a generic denial and one redacted log entry')
+                    audit_log.unlink()
+                    site.sql("DELETE FROM wp_options WHERE option_name='aperture_core_install_pending'")
             owner=httpx.Client(trust_env=False,follow_redirects=True); owner.get(site.base+'/wp-login.php',timeout=20)
             r=owner.post(site.base+'/wp-login.php',data={'log':'tester','pwd':pw,'wp-submit':'Log In','redirect_to':site.base+'/wp-admin/','testcookie':'1'},timeout=30)
             check('/wp-admin/' in str(r.url),'Owner login')
+            config.unlink()
+            check(owner.post(post_url, data={'action':'aperture_onboarding_identity'}).status_code == 403,
+                  'Authenticated admin HTTP mutation denied')
+            check(site.sql("SELECT reason_code FROM wp_aperture_audit ORDER BY id DESC LIMIT 1")=='transport',
+                  'AUTH-16 admin HTTP transport denial')
+            config.write_text("<?php define('APERTURE_CORE_ALLOW_LOOPBACK_HTTP', true);")
+            check(owner.get(post_url+'?action=aperture_claim_owner').status_code == 405,
+                  'Admin actions require POST')
+            snapshot = state()
+            prior = site.sql(denied)
+            site.sql("CREATE TRIGGER audit_unavailable BEFORE INSERT ON wp_aperture_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture_audit_unavailable'")
+            try:
+                refusal = owner.get(post_url+'?action=aperture_claim_owner',follow_redirects=False)
+                foreign = owner.post(post_url,headers={'Origin':'https://foreign.example'},data={'action':'aperture_claim_owner'},follow_redirects=False)
+                for response,code in [(refusal,405),(foreign,403)]:
+                    check(response.status_code==code and response.content==b'Request denied.'
+                          and 'no-store' in response.headers.get('cache-control','')
+                          and 'set-cookie' not in response.headers,
+                          'AUTH-24 MariaDB audit insert denied, generic HTTP '+str(code))
+                check(site.sql(denied)==prior and state()==snapshot
+                      and (site.tmp/'php.log').read_text().count('Aperture: request denied, audit unavailable.')==2,
+                      'AUTH-23/24 two fallback entries and unchanged business data')
+            finally:
+                site.sql("DROP TRIGGER audit_unavailable")
             admin=site.base+'/wp-admin/admin.php?page='
+            # Exercise the unclaimed path as well as normal activation provisioning.
+            check(site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_owner_id'") == '1',
+                  'AUTH-01 normal activation designates the installer')
+            site.sql("DELETE FROM wp_options WHERE option_name='aperture_core_owner_id'")
+            # The compatibility claim handler has no current UI. Generate its
+            # nonce through WordPress for the logged-in fixture session only.
+            fixture_hook = site.root/'wp-content/mu-plugins/claim-fixture.php'
+            fixture_hook.write_text("""<?php
+                add_action('admin_footer', static function () {
+                    if (current_user_can('manage_options') && !get_option('aperture_core_owner_id')) {
+                        wp_nonce_field('aperture_claim_owner', 'fixture_claim');
+                    }
+                });""")
+            claim_page = owner.get(admin+'aperture-setup&step=1')
+            fixture_hook.unlink()
+            claim_nonce = soup(claim_page).xpath('//input[@name="fixture_claim"]/@value')[0]
+            claimed = owner.post(post_url,headers={'Origin':site.base},follow_redirects=False,
+                                 data={'action':'aperture_claim_owner','_wpnonce':claim_nonce})
+            check(claimed.status_code == 302 and site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_owner_id'") == '1',
+                  'AUTH-01 eligible admin can claim unowned Studio')
+            site.sql("DELETE FROM wp_options WHERE option_name='aperture_core_owner_id'")
+            wizard = owner.get(admin+'aperture-setup&step=1')
+            def setup_nonce_checks(actions, wrong):
+                before = site.sql("SELECT option_name,option_value FROM wp_options WHERE option_name LIKE 'aperture_%' ORDER BY option_name")
+                audit = "SELECT COUNT(*) FROM wp_aperture_audit WHERE reason_code='nonce_invalid'"
+                count = int(site.sql(audit))
+                for action in actions:
+                    for extra in ({},{'_wpnonce':'broken'},{'_wpnonce':wrong}):
+                        response = owner.post(post_url,headers={'Origin':site.base},follow_redirects=False,
+                                              data={'action':'aperture_'+action,**extra})
+                        if response.status_code != 403 or response.content != b'Request denied.':
+                            raise AssertionError('AUTH-11 setup nonce '+action)
+                check(before == site.sql("SELECT option_name,option_value FROM wp_options WHERE option_name LIKE 'aperture_%' ORDER BY option_name")
+                      and int(site.sql(audit)) == count+3*len(actions),'AUTH-11 setup nonce checks '+','.join(actions))
+            wizard_nonce = soup(wizard).xpath('//form[.//input[@value="aperture_onboarding_owner"]]//input[@name="_wpnonce"]/@value')[0]
+            setup_nonce_checks(['claim_owner','onboarding_owner'],soup(owner.get(site.base+'/wp-admin/profile.php')).xpath('//input[@name="_wpnonce"]/@value')[0])
+            submit(owner,wizard,'aperture_onboarding_owner',{'owner_user_id':'1'})
+            check(site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_owner_id'") == '1',
+                  'AUTH-01 unclaimed setup permits initial designation')
+            setup_nonce_checks(['onboarding_identity','onboarding_storage','onboarding_finish'],wizard_nonce)
             r=owner.get(admin+'aperture-setup&step=2')
             r=submit(owner,r,'aperture_onboarding_identity',{'studio_name':'Test studio','support_email':'studio@example.org','watermark_text':'TEST PROOF'})
             r=submit(owner,r,'aperture_onboarding_storage',{'storage_root':str(site.tmp/'private'),'max_upload_mb':'10'})
@@ -162,18 +853,41 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(site.sql('SELECT status FROM wp_aperture_projects')=='proofing','Publish invitation')
             body=json.loads((site.tmp/'mail.jsonl').read_text().splitlines()[-1])['message']
             invite=re.search(r'http[^\s]+',body).group(0)
+            check(issued_link(owner,r,pr+'&tab=proofs','invitation')==invite,'AUTH-22 mail matches the displayed invitation')
             client=httpx.Client(trust_env=False,follow_redirects=True)
             r=client.get(invite)
             check(not client.cookies.get('aperture_session'),'GET invitation creates no session')
+            csrf_matrix(client,r,['continue'])
+            client.cookies.set('aperture_csrf','obsolete',domain=httpx.URL(site.base).host,path='/')
             r=submit(client,r,'continue')
+            check(not client.cookies.get('aperture_csrf') and 'aperture_csrf' not in str(r.url),
+                  'AUTH-12 session issued without CSRF cookie or URL token')
             check(bool(client.cookies.get('aperture_session')),'Client exchanges invitation for session')
             proof=(soup(r).xpath('//img[contains(@src,"aperture_action=proof")]') or [None])[0]
             check(proof is not None,'Client sees proof')
-            check(client.get(proof.get('src')).headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
+            unavailable_media(site.tmp/'private'/path,lambda:client.get(proof.get('src')),'Proof')
+            foreign_proof = site.tmp/'private'/'proofs/p2/foreign.jpg'
+            foreign_proof.parent.mkdir(parents=True,exist_ok=True)
+            foreign_proof.write_bytes(b'synthetic private proof')
+            for key in ('proofs/p2/foreign.jpg',site.sql("SELECT original_rel_path FROM wp_aperture_assets WHERE id=1")):
+                with stored_value('assets',1,'derivative_rel_path',key):
+                    denial(client.get(proof.get('src')),'AUTH-05/18 proof rejects '+str(Path(key).parent),
+                           'storage_containment_denied',404)
+            proof_response=client.get(proof.get('src'))
+            private_headers(proof_response,'proof')
+            check(proof_response.headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
             anon=httpx.Client(trust_env=False,follow_redirects=True)
             check(not anon.get(proof.get('src')).headers.get('Content-Type','').startswith('image/'),'Anonymous proof denied')
             r=submit(client,r,'select',{'selected':'1','comment':'Fixture approval'})
             check(site.sql('SELECT is_selected FROM wp_aperture_selections')=='1','Client selects photo')
+            csrf_matrix(client,r,['select','approve'])
+            form=soup(r).xpath('//form[.//input[@value="select"]]')[0]
+            payload={i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')}
+            token=payload.pop('aperture_csrf')
+            response=client.post(form.get('action'),headers={'Origin':site.base,'X-Aperture-CSRF':token},
+                                 data={**payload,'selected':'1','comment':'Header submission'},follow_redirects=False)
+            check(response.status_code==302 and site.sql('SELECT client_comment FROM wp_aperture_selections')=='Header submission',
+                  'AUTH-12 valid header authorizes comment with same-origin POST')
             r=submit(client,r,'approve',{'confirm':'1'})
             check(site.sql('SELECT selected_count,total_price_cents FROM wp_aperture_approvals')=='1\t5000','Client approval snapshot and price')
             r=owner.get(pr+'&tab=finals')
@@ -185,21 +899,80 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             r=submit(owner,r,'aperture_record_payment',{'amount':'50.00','reason':'Fixture payment'})
             check(site.sql('SELECT amount_cents FROM wp_aperture_payments')=='5000','Record manual payment')
             r=owner.get(pr+'&tab=release')
+            old = []
+            matrix = admin_matrix(site, php, owner, admin, post_url, fixture, pw, old)
+            next(matrix)
+            root = site.tmp/'private'
+            escape = site.tmp/'outside'
+            escape.mkdir()
+            final_path = root/site.sql("SELECT derivative_rel_path FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1")
+            final_id = site.sql("SELECT id FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1")
+            foreign_final = root/'finals/p2/build.jpg'
+            foreign_final.parent.mkdir(parents=True,exist_ok=True)
+            foreign_final.write_bytes(final_path.read_bytes())
+            for key in ('finals/p2/build.jpg',path):
+                with stored_value('assets',final_id,'derivative_rel_path',key):
+                    submit(owner,r,'aperture_release_project',follow=False)
+                    check(site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0' and not (root/'archives').exists(),
+                          'AUTH-18 ZIP source rejects '+str(Path(key).parent)+' before archive creation')
+            saved = final_path.with_suffix('.saved')
+            final_path.rename(saved)
+            try:
+                final_path.symlink_to(fixture)
+                submit(owner,r,'aperture_release_project',follow=False)
+                check(site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0',
+                      'ZIP builder refuses a linked source before release')
+            finally:
+                final_path.unlink(missing_ok=True)
+                saved.rename(final_path)
+            archives = root/'archives'
+            archives.symlink_to(escape,target_is_directory=True)
+            try:
+                submit(owner,r,'aperture_release_project',follow=False)
+                check(not list(escape.iterdir()) and site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0',
+                      'Linked archive parent denied before directory creation')
+            finally:
+                archives.unlink()
+            invalid = r"""require 'wp-load.php';
+foreach (array('../p/file.jpg','/p/file.jpg','p//file.jpg','p/./file.jpg','p\\file.jpg',"p/\0.jpg") as $key) {
+    if (!is_wp_error(\ApertureCore\Security::resolve_contained_path($key,false))) exit('accepted');
+}
+echo 'denied';"""
+            check(php(invalid)=='denied','Invalid private write keys denied')
+            bad_scope = r"""require 'wp-load.php';
+foreach (array(array(0,'archives'),array(-1,'archives'),array(1,'unknown'),array(1,'originals')) as [$id,$category]) {
+    $result = \ApertureCore\Security::resolve_project_path($id,$category,"$category/p$id/file.zip",false);
+    if (!is_wp_error($result) || 'storage_containment_denied' !== $result->get_error_code()) exit('accepted');
+}
+echo 'denied';"""
+            check(php(bad_scope)=='denied' and not archives.exists() and not (root/'unknown').exists(),
+                  'AUTH-18 invalid project and category refused before directory creation')
             r=submit(owner,r,'aperture_release_project',follow=False)
             check(site.sql('SELECT status FROM wp_aperture_projects')=='released','Gallery released')
-            grant=php("require 'wp-load.php';echo get_transient('ap_dl_link_1_1');")
+            grant=issued_link(owner,r,pr+'&tab=release','delivery')
             check(bool(grant),'Download link produced')
+            grant_id = grant_matrix(client,invite,grant,proof.get('src'))
+            client.close()
+            client = device()
             r=client.get(grant)
             r=submit(client,r,'continue')
+            old.extend((grant_id,grant,client.cookies['aperture_session']))
             download=submit(client,r,'download_zip')
+            private_headers(download,'ZIP download')
             check(download.headers.get('Content-Type')=='application/zip','Authenticated ZIP delivery')
             with ZipFile(io.BytesIO(download.content)) as z:check(z.namelist()==['final.jpg'] and z.testzip() is None,'ZIP contains exactly the approved final')
+            check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE action_key='portal.download' AND outcome='commit' ORDER BY id").splitlines()
+                  == ['file_transfer_started','zip_transfer_started']
+                  and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='2',
+                  'Only started file and ZIP transfers charge an allowance and record a start')
             r=owner.get(pr+'&tab=release')
             r=submit(owner,r,'aperture_manage_release',op='revoke')
             check(bool(site.sql('SELECT revoked_at FROM wp_aperture_releases')),'Revoke release')
             r=client.get(site.base+'/?aperture=portal')
-            check(not soup(r).xpath('//input[@value="download_zip"]'),'Revoked session cannot access ZIP form')
-            check(not client.post(site.base+'/?aperture=download',data={'aperture_action':'download_zip'}).headers.get('Content-Type','').startswith('application/zip'),'Revoked download request denied')
+            check(r.status_code==403 and 'download_zip' not in r.text,'Revoked session cannot access ZIP form')
+            check(not client.post(site.base+'/?aperture=download',headers={'Origin':site.base},data={'aperture_action':'download_zip'}).headers.get('Content-Type','').startswith('application/zip'),'Revoked download request denied')
+            check(next(matrix, None) is None, 'Admin authorization matrix completed')
+            portal_matrix(owner,admin,fixture,php)
         # Re-activate after real project/asset rows have been committed.
         def studio_rows():
             return tuple(site.sql(f"SELECT * FROM wp_aperture_{table} ORDER BY id") for table in ('clients','projects','assets','approvals','payments','releases'))

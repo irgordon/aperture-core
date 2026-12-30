@@ -13,6 +13,8 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * Unauthenticated client portal: token exchange, OTP, selections, approvals, downloads.
+ *
+ * @phpstan-type PortalContext array{session:\stdClass,project:\stdClass,client:\stdClass,csrf:string,purpose:string,release_id:int}
  */
 final class Portal {
 
@@ -25,7 +27,8 @@ final class Portal {
 	 * @return void
 	 */
 	public static function register(): void {
-		add_action( 'template_redirect', array( self::class, 'dispatch' ) );
+		// Guard bearer URLs before WordPress canonical redirects can forward them.
+		add_action( 'template_redirect', array( self::class, 'dispatch' ), 1 );
 	}
 
 	/**
@@ -42,7 +45,7 @@ final class Portal {
 	 * @return void
 	 */
 	public static function dispatch(): void {
-		$route = isset( $_GET['aperture'] ) ? sanitize_key( wp_unslash( (string) $_GET['aperture'] ) ) : '';
+		$route = isset( $_GET['aperture'] ) ? sanitize_key( wp_unslash( $_GET['aperture'] ) ) : '';
 		if ( '' === $route && isset( $_POST['aperture'] ) && is_string( $_POST['aperture'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Routing/exchange reads only: GET is side-effect-free (DL-3) and the exchange is bound to the hashed invitation token plus throttling; no WordPress session or nonce exists pre-exchange (SECURITY.md client sessions).
 			// Defensive twin of the query-string route: every portal form
 			// carries ?aperture=… in its action URL, but a form that posts
@@ -53,61 +56,53 @@ final class Portal {
 			return;
 		}
 
+		Security::require_secure_transport();
 		Security::send_private_nocache_headers();
 
-		$method    = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
-		$action    = isset( $_REQUEST['aperture_action'] ) ? sanitize_key( wp_unslash( (string) $_REQUEST['aperture_action'] ) ) : '';
-		$raw_token = '';
-		if ( isset( $_REQUEST['token'] ) && is_string( $_REQUEST['token'] ) ) {
-			$raw_token = trim( sanitize_text_field( wp_unslash( (string) $_REQUEST['token'] ) ) );
+		$method = Security::request_method();
+		$action = isset( $_REQUEST['aperture_action'] ) ? filter_var( wp_unslash( $_REQUEST['aperture_action'] ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[a-z_]+\z/' ) ) ) : '';
+		if ( ! is_string( $action ) ) {
+			Security::deny( 'invalid_action' );
 		}
-
-		// Token-bearing requests: landing (GET) or explicit exchange (POST).
-		if ( '' !== $raw_token && ( '' === $action || 'continue' === $action ) ) {
-			if ( 'POST' === $method && 'continue' === $action ) {
-				self::handle_exchange( $route );
-			}
-			self::render_token_landing( $route, $raw_token );
+		if ( ! in_array( $action, array( '', 'proof' ), true ) ) {
+			Security::require_post();
+		} elseif ( ! in_array( $method, array( 'GET', 'POST' ), true ) ) {
+			Security::deny( 'portal_method', 405 );
 		}
-
-		// The download route without a token is just the portal hub — except
-		// for session POST actions (download claims, logout), whose forms
-		// post to ?aperture=download and fall through to the session flow.
-		if ( 'download' === $route && ! ( 'POST' === $method && in_array( $action, array( 'download_file', 'download_zip', 'logout' ), true ) ) ) {
-			wp_safe_redirect( self::portal_url() );
-			exit;
+		if ( 'POST' === $method && ! Security::request_origin_is_valid() ) {
+			Security::deny( 'invalid_origin' );
+		}
+		if ( 'POST' === $method && 'continue' === $action ) {
+			self::handle_exchange( $route );
+		}
+		if ( 'GET' === $method && isset( $_GET['token'] ) ) {
+			$raw = filter_var( wp_unslash( $_GET['token'] ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[a-f0-9.]{64,84}\z/' ) ) );
+			self::render_token_landing( $route, is_string( $raw ) ? $raw : '' );
 		}
 
 		$context = self::load_session_context();
 		if ( null === $context ) {
-			Security::audit( 'client:0', 'portal.session', 'portal:0', 'deny', 'no_valid_session' );
-			self::render_help_page();
+			Security::deny( 'no_valid_session' );
 		}
-		$session = $context['session'];
-		$project = $context['project'];
+		if ( ! self::session_is_verified( $context ) ) {
+			if ( 'GET' === $method && '' === $action && 'portal' === $route ) {
+				self::render_otp_page( $context['csrf'] );
+			}
+			match ( $action ) {
+				'otp_verify' => self::handle_otp_verify( $context ),
+				'otp_resend' => self::handle_otp_resend( $context ),
+				'logout'     => self::handle_logout( $context ),
+				default      => Security::deny( 'otp_required' ),
+			};
+		}
 
-		// Proof streaming is a read-only GET, still session + project scoped.
+		self::check_scope( $context, $action );
 		if ( 'GET' === $method && 'proof' === $action ) {
-			if ( ! self::session_is_verified( $context ) ) {
-				self::render_help_page();
+			if ( 'invite' !== $context['purpose'] ) {
+				Security::deny( 'grant_scope' );
 			}
 			self::stream_proof( $context );
 		}
-
-		// OTP gate: an unverified session can only see and answer the OTP form.
-		if ( ! self::session_is_verified( $context ) ) {
-			if ( 'POST' === $method && 'otp_verify' === $action ) {
-				self::handle_otp_verify( $context );
-			}
-			if ( 'POST' === $method && 'otp_resend' === $action ) {
-				self::handle_otp_resend( $context );
-			}
-			if ( 'POST' === $method && 'logout' === $action ) {
-				self::handle_logout( $context );
-			}
-			self::render_otp_page( $context );
-		}
-
 		if ( 'POST' === $method ) {
 			match ( $action ) {
 				'select'        => self::handle_select( $context ),
@@ -115,7 +110,7 @@ final class Portal {
 				'download_file' => self::handle_download_file( $context ),
 				'download_zip'  => self::handle_download_zip( $context ),
 				'logout'        => self::handle_logout( $context ),
-				default         => self::redirect_with_message( 'err_invalid' ),
+				default         => Security::deny( 'invalid_action' ),
 			};
 		}
 
@@ -127,7 +122,7 @@ final class Portal {
 	// ------------------------------------------------------------------
 
 	/**
-	 * GET landing for an emailed link. Validates the hash only; consumes
+	 * GET landing for an emailed link. Checks current eligibility, consumes
 	 * nothing, creates no session, and sets no cookie (DL-3).
 	 *
 	 * @param string $route Route.
@@ -135,16 +130,7 @@ final class Portal {
 	 * @return never Result.
 	 */
 	private static function render_token_landing( string $route, string $raw_token ): never {
-		$purpose = 'download' === $route ? 'download' : 'invite';
-		$token   = self::find_token( $raw_token, $purpose );
-		if ( null === $token || ! self::token_is_usable( $token ) ) {
-			Security::audit( 'client:0', 'portal.landing', 'portal:0', 'deny', null === $token ? 'token_unknown' : 'token_unusable' );
-			self::render_help_page();
-		}
-
-		$project = self::load_project( (int) $token->project_id );
-		if ( null === $project || ! self::project_allows_token( $project, $purpose ) ) {
-			Security::audit( 'client:0', 'portal.landing', 'project:' . (int) $token->project_id, 'deny', 'project_state' );
+		if ( null === self::resolve_grant( $route, $raw_token ) ) {
 			self::render_help_page();
 		}
 
@@ -153,7 +139,6 @@ final class Portal {
 
 		self::page_open( $studio, 'download' === $route ? __( 'Your photos are ready', 'aperture-core' ) : __( 'Your photo proofs', 'aperture-core' ) );
 		echo '<h1>' . esc_html( $studio ) . '</h1>';
-		echo '<p><strong>' . esc_html( (string) $project->title ) . '</strong></p>';
 		if ( 'download' === $route ) {
 			echo '<p>' . esc_html__( 'Your finished photos are ready to download. Choose Continue to open your private download page.', 'aperture-core' ) . '</p>';
 		} else {
@@ -161,7 +146,7 @@ final class Portal {
 		}
 		// Route travels in the action URL's query string; the raw token
 		// stays in the hidden POST field only, never in a POST target URL.
-		echo '<form method="post" action="' . esc_url( add_query_arg( array( 'aperture' => $route ), home_url( '/' ) ) ) . '">';
+		echo '<form method="post" action="' . esc_url( add_query_arg( array( 'aperture' => $route ), Security::private_home_url() ) ) . '">';
 		echo '<input type="hidden" name="aperture" value="' . esc_attr( $route ) . '">';
 		echo '<input type="hidden" name="aperture_action" value="continue">';
 		echo '<input type="hidden" name="token" value="' . esc_attr( $raw_token ) . '">';
@@ -172,15 +157,11 @@ final class Portal {
 
 	/**
 	 * POST Continue: the explicit exchange. Creates a hashed session row and
-	 * sets the session + CSRF cookies, then redirects to the clean portal URL
+	 * sets the session cookie, then redirects to the clean portal URL
 	 * so the secret leaves the visible URL (SECURITY § Client sessions 2).
 	 *
-	 * Invite semantics (chosen): the invite itself is NOT marked consumed.
-	 * It stays usable until its expiry or until Admin revokes it (issuing a
-	 * new invite, reopening proofing, or a full refund), which is what lets
-	 * the same client open a fresh session on a new device. Sessions are the
-	 * revocable unit: Admin revokes unconsumed token rows, so session rows
-	 * keep consumed_at NULL while active.
+	 * Invitations and download grants remain reusable across devices until
+	 * expiry or revocation. Each session must retain its originating grant.
 	 *
 	 * @param string $route Route.
 	 * @return never Result.
@@ -191,26 +172,101 @@ final class Portal {
 			self::render_help_page();
 		}
 
-		$purpose   = 'download' === $route ? 'download' : 'invite';
-		$raw_token = isset( $_POST['token'] ) && is_string( $_POST['token'] ) ? trim( sanitize_text_field( wp_unslash( (string) $_POST['token'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Routing/exchange reads only: GET is side-effect-free (DL-3) and the exchange is bound to the hashed invitation token plus throttling; no WordPress session or nonce exists pre-exchange (SECURITY.md client sessions).
-		$token     = '' !== $raw_token ? self::find_token( $raw_token, $purpose ) : null;
-		if ( null === $token || ! self::token_is_usable( $token ) ) {
-			Security::audit( 'client:0', 'portal.exchange', 'portal:0', 'deny', null === $token ? 'token_unknown' : 'token_unusable' );
-			self::render_help_page();
+		$raw     = filter_var( wp_unslash( $_POST['token'] ?? '' ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[a-f0-9.]{64,84}\z/' ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Pre-session exchange authenticates the submitted bearer after transport and origin checks.
+		$context = self::resolve_grant( $route, is_string( $raw ) ? $raw : '' );
+		if ( null === $context ) {
+			Security::deny( 'invalid_grant' );
 		}
+		self::create_session( $context );
+	}
 
-		$project = self::load_project( (int) $token->project_id );
-		if ( null === $project || ! self::project_allows_token( $project, $purpose ) ) {
-			Security::audit( 'client:0', 'portal.exchange', 'project:' . (int) $token->project_id, 'deny', 'project_state' );
-			self::render_help_page();
+	/**
+	 * Accept a canonical positive ID without truncating overflow.
+	 *
+	 * @param string $value Decimal digits.
+	 */
+	private static function positive_id( string $value ): int {
+		$id = (int) $value;
+		return 0 < $id && (string) $id === $value ? $id : 0;
+	}
+
+	/**
+	 * Read a scalar database value without accepting absent or malformed fields.
+	 *
+	 * @param object $row   Database result.
+	 * @param string $field Column name.
+	 */
+	private static function field( object $row, string $field ): string {
+		$value = get_object_vars( $row )[ $field ] ?? null;
+		return is_string( $value ) || is_int( $value ) ? (string) $value : '';
+	}
+
+	/**
+	 * Validate the bearer identically for a read-only landing and POST exchange.
+	 *
+	 * @param string $route Portal or download.
+	 * @param string $raw   Submitted credential.
+	 * @return array{grant:object,project:object,client:object,release_id:int,expires:string}|null
+	 */
+	private static function resolve_grant( string $route, string $raw ): ?array {
+		$purpose    = 'download' === $route ? 'download' : 'invite';
+		$release_id = 0;
+		if ( 'download' === $purpose ) {
+			if ( ! preg_match( '/\A([a-f0-9]{64})\.([1-9][0-9]{0,18})\z/', $raw, $parts ) ) {
+				return null;
+			}
+			$release_id = self::positive_id( $parts[2] );
+			if ( 0 === $release_id ) {
+				return null;
+			}
+			$digest = Security::download_digest( $parts[1], $release_id );
+		} else {
+			if ( ! preg_match( '/\A[a-f0-9]{64}\z/', $raw ) ) {
+				return null;
+			}
+			$digest = hash( 'sha256', $raw );
 		}
+		$grant = self::find_token( $digest, $purpose );
+		return null === $grant ? null : self::grant_context( $grant, $purpose, $release_id );
+	}
 
-		if ( 'download' === $purpose && self::active_release( $project ) === null ) {
-			Security::audit( 'client:0', 'portal.exchange', 'project:' . (int) $project->id, 'deny', 'no_active_release' );
-			self::render_help_page();
+	/**
+	 * Recheck live authority, including the current approval and release cap.
+	 *
+	 * @param object $grant      Originating grant.
+	 * @param string $purpose    Expected purpose.
+	 * @param int    $release_id Zero for invitations.
+	 * @return array{grant:object,project:object,client:object,release_id:int,expires:string}|null
+	 */
+	private static function grant_context( object $grant, string $purpose, int $release_id ): ?array {
+		if ( ! self::token_is_usable( $grant, $purpose ) ) {
+			return null;
 		}
-
-		self::create_session( $token, $project );
+		$project_id = self::positive_id( self::field( $grant, 'project_id' ) );
+		$client_id  = self::positive_id( self::field( $grant, 'client_id' ) );
+		$project    = self::load_project( $project_id );
+		$client     = self::load_client( $client_id );
+		if ( null === $project || null === $client || self::field( $project, 'client_id' ) !== (string) $client_id
+			|| ! self::project_allows_token( $project, $purpose ) ) {
+			return null;
+		}
+		$expires = self::field( $grant, 'expires_at' );
+		if ( 'download' === $purpose ) {
+			$release = self::active_release( $project );
+			if ( null === $release || 0 >= $release_id || self::field( $release, 'id' ) !== (string) $release_id ) {
+				return null;
+			}
+			$expires = min( $expires, self::field( $release, 'expires_at' ) );
+		} elseif ( 'invite' !== $purpose || 0 !== $release_id ) {
+			return null;
+		}
+		return array(
+			'grant'      => $grant,
+			'project'    => $project,
+			'client'     => $client,
+			'release_id' => $release_id,
+			'expires'    => $expires,
+		);
 	}
 
 	/**
@@ -231,26 +287,36 @@ final class Portal {
 	/**
 	 * Create the session row (hashes only) and cookies, then redirect clean.
 	 *
-	 * @param object $token Token.
-	 * @param object $project Project.
-	 * @return never Result.
+	 * @param array{grant:object,project:object,client:object,release_id:int,expires:string} $context Validated grant.
 	 */
-	private static function create_session( object $token, object $project ): never {
+	private static function create_session( array $context ): never {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 
+		$token      = $context['grant'];
+		$project    = $context['project'];
+		$grant_id   = self::positive_id( self::field( $token, 'id' ) );
+		$purpose    = self::field( $token, 'purpose' );
+		$release_id = $context['release_id'];
 		$raw_secret = bin2hex( random_bytes( 32 ) );
-		$raw_csrf   = bin2hex( random_bytes( 32 ) );
 		$now        = Security::utc_now();
-		// The session never outlives the grant it was exchanged from.
-		$expires   = (string) $token->expires_at;
-		$needs_otp = 1 === (int) $project->require_otp;
+		$expires    = min( $context['expires'], gmdate( 'Y-m-d H:i:s', time() + 14 * DAY_IN_SECONDS ) );
+		$expiry     = strtotime( $expires . ' UTC' );
+		$needs_otp  = '1' === self::field( $project, 'require_otp' );
+		if ( 0 === $grant_id || false === $expiry || $expiry <= time() ) {
+			Security::deny( 'invalid_grant' );
+		}
 
 		$data = array(
 			'project_id'    => (int) $project->id,
 			'client_id'     => (int) $token->client_id,
 			'purpose'       => 'session',
-			'token_hash'    => hash( 'sha256', $raw_secret ),
-			'csrf_hash'     => hash( 'sha256', $raw_csrf ),
+			'token_hash'    => self::session_digest( $raw_secret, $grant_id, $purpose, $release_id ),
+			'csrf_hash'     => null,
 			'otp_verified'  => $needs_otp ? 0 : 1,
 			'attempt_count' => 0,
 			'expires_at'    => $expires,
@@ -270,23 +336,64 @@ final class Portal {
 		}
 
 		$data['id'] = (int) $wpdb->insert_id;
-		$session    = (object) $data;
-
-		$cookie_expiry = time() + 14 * DAY_IN_SECONDS;
-		self::set_cookie( self::SESSION_COOKIE, $raw_secret, $cookie_expiry );
-		self::set_cookie( self::CSRF_COOKIE, $raw_csrf, $cookie_expiry );
-
-		Security::audit( 'client:' . (int) $token->client_id, 'portal.exchange', 'project:' . (int) $project->id, 'commit', 'session_created_from_' . (string) $token->purpose );
-
-		if ( $needs_otp ) {
-			$client = self::load_client( (int) $project->client_id );
-			if ( null !== $client ) {
-				self::issue_otp( $session, $project, $client );
-			}
+		// The generated row ID is part of the verifier. Publish no cookie until it is stored.
+		$data['csrf_hash'] = hash( 'sha256', self::csrf_secret( $raw_secret, $data['id'] ) );
+		$updated           = $wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Conditional initialization of an uncached custom session row requires its generated ID.
+			Schema::table( 'tokens' ),
+			array( 'csrf_hash' => $data['csrf_hash'] ),
+			array(
+				'id'         => $data['id'],
+				'purpose'    => 'session',
+				'token_hash' => $data['token_hash'],
+				'csrf_hash'  => null,
+				'revoked_at' => null,
+			),
+			array( '%s' ),
+			array( '%d', '%s', '%s', '%s', '%s' )
+		);
+		if ( 1 !== $updated ) {
+			Security::deny( 'csrf_setup_failed' );
 		}
+		$session = (object) $data;
 
-		wp_safe_redirect( self::portal_url() );
+		if ( $needs_otp && ! self::issue_otp( $session, $project, $context['client'] ) ) {
+			Security::deny( 'otp_issue_failed' );
+		}
+		$cookie = sprintf( 'v1.%s.%d.%s.%d', $raw_secret, $grant_id, $purpose, $release_id );
+		self::set_cookie( self::SESSION_COOKIE, $cookie, $expiry );
+		self::clear_cookie( self::CSRF_COOKIE );
+		Security::audit( 'client:' . self::field( $token, 'client_id' ), 'portal.exchange', 'project:' . self::field( $project, 'id' ), 'commit', 'session_created_from_' . $purpose );
+		wp_safe_redirect( self::portal_url(), 303 );
 		exit;
+	}
+
+	/**
+	 * Authenticate every cookie component through the stored session digest.
+	 *
+	 * @param string $secret     Session secret.
+	 * @param int    $grant_id   Parent token.
+	 * @param string $purpose    Invitation or download.
+	 * @param int    $release_id Exact release or zero.
+	 */
+	private static function session_digest( string $secret, int $grant_id, string $purpose, int $release_id ): string {
+		return hash( 'sha256', sprintf( 'ap_sess_v1|%s|%d|%s|%d', $secret, $grant_id, $purpose, $release_id ) );
+	}
+
+	/**
+	 * Scope creation and deletion identically on subdirectory installations.
+	 *
+	 * @param int $expiry Unix timestamp.
+	 * @return array{expires:int,path:string,domain:string,secure:bool,httponly:true,samesite:'Lax'}
+	 */
+	private static function cookie_options( int $expiry ): array {
+		return array(
+			'expires'  => $expiry,
+			'path'     => defined( 'COOKIEPATH' ) && is_string( COOKIEPATH ) && '' !== COOKIEPATH ? COOKIEPATH : '/',
+			'domain'   => defined( 'COOKIE_DOMAIN' ) && is_string( COOKIE_DOMAIN ) ? COOKIE_DOMAIN : '',
+			'secure'   => is_ssl(),
+			'httponly' => true,
+			'samesite' => 'Lax',
+		);
 	}
 
 	/**
@@ -298,19 +405,7 @@ final class Portal {
 	 * @return void
 	 */
 	private static function set_cookie( string $name, string $value, int $expiry ): void {
-		$path = defined( 'COOKIEPATH' ) && is_string( COOKIEPATH ) && COOKIEPATH !== '' ? COOKIEPATH : '/';
-		setcookie(
-			$name,
-			$value,
-			array(
-				'expires'  => $expiry,
-				'path'     => $path,
-				'domain'   => defined( 'COOKIE_DOMAIN' ) && is_string( COOKIE_DOMAIN ) ? COOKIE_DOMAIN : '',
-				'secure'   => is_ssl(),
-				'httponly' => true,
-				'samesite' => 'Lax',
-			)
-		);
+		setcookie( $name, $value, self::cookie_options( $expiry ) );
 	}
 
 	/**
@@ -320,75 +415,100 @@ final class Portal {
 	 * @return void
 	 */
 	private static function clear_cookie( string $name ): void {
-		$path = defined( 'COOKIEPATH' ) && is_string( COOKIEPATH ) && COOKIEPATH !== '' ? COOKIEPATH : '/';
-		setcookie(
-			$name,
-			'',
-			array(
-				'expires'  => time() - HOUR_IN_SECONDS,
-				'path'     => $path,
-				'domain'   => defined( 'COOKIE_DOMAIN' ) && is_string( COOKIE_DOMAIN ) ? COOKIE_DOMAIN : '',
-				'secure'   => is_ssl(),
-				'httponly' => true,
-				'samesite' => 'Lax',
-			)
-		);
+		setcookie( $name, '', self::cookie_options( time() - HOUR_IN_SECONDS ) );
 	}
-
-	// ------------------------------------------------------------------
-	// Session loading and CSRF
-	// ------------------------------------------------------------------
 
 	/**
 	 * Resolve the session cookie to its stored row + project + client.
 	 * Every field is re-checked on every request (SEC-018).
 	 *
-	 * @return array{session: object, project: object, client: object}|null
+	 * @return array|null
+	 * @phpstan-return PortalContext|null
 	 */
 	private static function load_session_context(): ?array {
-		$raw = isset( $_COOKIE[ self::SESSION_COOKIE ] ) && is_string( $_COOKIE[ self::SESSION_COOKIE ] )
-			? trim( sanitize_text_field( wp_unslash( (string) $_COOKIE[ self::SESSION_COOKIE ] ) ) )
-			: '';
-		if ( '' === $raw ) {
+		$raw = filter_var( wp_unslash( $_COOKIE[ self::SESSION_COOKIE ] ?? '' ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[a-z0-9.]{1,120}\z/' ) ) );
+		if ( ! is_string( $raw ) || ! preg_match( '/\Av1\.([a-f0-9]{64})\.([1-9][0-9]{0,18})\.(invite|download)\.(0|[1-9][0-9]{0,18})\z/', $raw, $parts ) ) {
 			return null;
 		}
-
+		$grant_id   = self::positive_id( $parts[2] );
+		$purpose    = $parts[3];
+		$release_id = self::positive_id( $parts[4] );
+		if ( 0 === $grant_id || (string) $release_id !== $parts[4] || ( 'invite' === $purpose ) !== ( 0 === $release_id ) ) {
+			return null;
+		}
+		$digest  = self::session_digest( $parts[1], $grant_id, $purpose, $release_id );
+		$session = self::find_token( $digest, 'session' );
+		if ( null === $session || ! self::token_is_usable( $session, 'session' ) ) {
+			return null;
+		}
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
-		$session = $wpdb->get_row(
+		$grant = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT * FROM %i WHERE token_hash = %s AND purpose = %s LIMIT 1',
+				'SELECT * FROM %i WHERE id = %d AND project_id = %d AND client_id = %d AND purpose = %s',
 				Schema::table( 'tokens' ),
-				hash( 'sha256', $raw ),
-				'session'
+				$grant_id,
+				self::positive_id( self::field( $session, 'project_id' ) ),
+				self::positive_id( self::field( $session, 'client_id' ) ),
+				$purpose
 			)
 		);
-		if ( null === $session || ! self::token_is_usable( $session ) ) {
+		$scope = is_object( $grant ) ? self::grant_context( $grant, $purpose, $release_id ) : null;
+		if ( null === $scope || ! $session instanceof \stdClass || ! $scope['project'] instanceof \stdClass || ! $scope['client'] instanceof \stdClass ) {
 			return null;
 		}
-
-		$project = self::load_project( (int) $session->project_id );
-		$client  = self::load_client( (int) $session->client_id );
-		if ( null === $project || null === $client ) {
+		$session_id = self::positive_id( self::field( $session, 'id' ) );
+		$csrf       = self::csrf_secret( $parts[1], $session_id );
+		if ( 0 === $session_id || ! hash_equals( self::field( $session, 'csrf_hash' ), hash( 'sha256', $csrf ) ) ) {
 			return null;
 		}
-		if ( (int) $project->client_id !== (int) $session->client_id || (int) $client->id !== (int) $session->client_id ) {
-			return null;
-		}
-		if ( 'archived' === (string) $project->status ) {
-			return null;
-		}
-
 		return array(
-			'session' => $session,
-			'project' => $project,
-			'client'  => $client,
+			'csrf'       => $csrf,
+			'session'    => $session,
+			'project'    => $scope['project'],
+			'client'     => $scope['client'],
+			'purpose'    => $purpose,
+			'release_id' => $release_id,
 		);
+	}
+
+	/**
+	 * Reject stale forms and foreign identifiers before an operation is dispatched.
+	 *
+	 * @param array{project:object,purpose:string,release_id:int} $context Session scope.
+	 * @param string                                              $action  Portal action.
+	 */
+	private static function check_scope( array $context, string $action ): void {
+		$project = $context['project'];
+		$fields  = array(
+			'project_id'        => self::field( $project, 'id' ),
+			'proofing_revision' => self::field( $project, 'proofing_revision' ),
+			'release_id'        => (string) $context['release_id'],
+		);
+		foreach ( $fields as $key => $expected ) {
+			if ( isset( $_REQUEST[ $key ] ) && filter_var( wp_unslash( $_REQUEST[ $key ] ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[0-9]+\z/' ) ) ) !== $expected ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reject conflicts before handler CSRF verification.
+				Security::deny( 'proofing_revision' === $key ? 'revision_mismatch' : 'project_scope_denied' );
+			}
+		}
+		if ( in_array( $action, array( 'select', 'approve' ), true ) ) {
+			if ( 'invite' !== $context['purpose'] || Security::posted_identifier( 'project_id' ) !== $fields['project_id'] ) {
+				Security::deny( 'project_scope_denied' );
+			}
+			if ( Security::posted_identifier( 'proofing_revision' ) !== $fields['proofing_revision'] ) {
+				Security::deny( 'revision_mismatch' );
+			}
+		}
 	}
 
 	/**
 	 * Session is verified.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return bool Result.
 	 */
 	private static function session_is_verified( array $context ): bool {
@@ -399,42 +519,53 @@ final class Portal {
 	}
 
 	/**
-	 * Session-bound anti-forgery check: the raw CSRF secret travels in its
-	 * own HttpOnly cookie; only its sha256 hash is stored on the session row.
+	 * Derive the form value without exposing the session credential.
 	 *
-	 * @param object $session Session.
-	 * @return bool Result.
+	 * @param string $secret Authenticated session secret.
+	 * @param int    $id     Session row ID.
 	 */
-	private static function csrf_is_valid( object $session ): bool {
-		$stored = $session->csrf_hash ?? null;
-		if ( ! is_string( $stored ) || '' === $stored ) {
-			return false;
-		}
-		$raw = isset( $_COOKIE[ self::CSRF_COOKIE ] ) && is_string( $_COOKIE[ self::CSRF_COOKIE ] )
-			? trim( sanitize_text_field( wp_unslash( (string) $_COOKIE[ self::CSRF_COOKIE ] ) ) )
-			: '';
-		if ( '' === $raw ) {
-			return false;
-		}
-		return hash_equals( $stored, hash( 'sha256', $raw ) );
+	private static function csrf_secret( string $secret, int $id ): string {
+		return hash_hmac( 'sha256', 'ap_csrf_v1|' . $id, $secret );
 	}
 
 	/**
-	 * Require csrf.
+	 * Print inside each authenticated POST form.
+	 *
+	 * @param string $csrf Session form value.
+	 */
+	private static function csrf_field( string $csrf ): void {
+		echo '<input type="hidden" name="aperture_csrf" value="' . esc_attr( $csrf ) . '">';
+	}
+
+	/**
+	 * Require one explicit source. Dispatch already validated the request origin.
+	 *
+	 * @param object $session Authenticated session row.
+	 */
+	private static function csrf_is_valid( object $session ): bool {
+		$options = array( 'options' => array( 'regexp' => '/\A(?:[a-f0-9]{64})?\z/' ) );
+		$field   = isset( $_POST['aperture_csrf'] ) ? filter_var( wp_unslash( $_POST['aperture_csrf'] ), FILTER_VALIDATE_REGEXP, $options ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- This field is the portal verifier itself.
+		$header  = isset( $_SERVER['HTTP_X_APERTURE_CSRF'] ) ? filter_var( wp_unslash( $_SERVER['HTTP_X_APERTURE_CSRF'] ), FILTER_VALIDATE_REGEXP, $options ) : null;
+		if ( null !== $field && null !== $header ) {
+			return false;
+		}
+		$submitted = $field ?? $header;
+		if ( null === $submitted || '' === $submitted ) {
+			Security::deny( 'csrf_missing' );
+		}
+		return is_string( $submitted ) && hash_equals( self::field( $session, 'csrf_hash' ), hash( 'sha256', $submitted ) );
+	}
+
+	/**
+	 * Reject missing or invalid submissions before any mutation.
 	 *
 	 * @param array $context Context.
-	 * @return void
+	 * @phpstan-param PortalContext $context
 	 */
 	private static function require_csrf( array $context ): void {
+		Security::require_post();
 		if ( ! self::csrf_is_valid( $context['session'] ) ) {
-			Security::audit(
-				'client:' . (int) $context['session']->client_id,
-				'portal.csrf',
-				'project:' . (int) $context['project']->id,
-				'deny',
-				'csrf_mismatch'
-			);
-			self::redirect_with_message( 'err_invalid' );
+			Security::deny( 'csrf_mismatch' );
 		}
 	}
 
@@ -443,10 +574,17 @@ final class Portal {
 	// ------------------------------------------------------------------
 
 	/**
-	 * Issue a 6-digit code. Only sha256(code . session_token_hash) is stored,
-	 * which binds the code to this one session; the csrf_hash column is not
-	 * reused for binding. Issuing revokes any earlier unconsumed code for the
-	 * same project + client so at most one code is live at a time.
+	 * Schema 1.0.0 bridge. Only OTP rows use csrf_hash for session ownership.
+	 * The session row retains its separate client CSRF verifier.
+	 *
+	 * @param object $session Session row.
+	 */
+	private static function otp_owner( object $session ): string {
+		return hash( 'sha256', 'ap_otp_owner_v1|' . self::field( $session, 'id' ) );
+	}
+
+	/**
+	 * Replace the current device's challenge without revoking other devices.
 	 *
 	 * @param object $session Session.
 	 * @param object $project Project.
@@ -454,19 +592,28 @@ final class Portal {
 	 * @return bool Result.
 	 */
 	private static function issue_otp( object $session, object $project, object $client ): bool {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 
-		$wpdb->query(
+		$revoked = $wpdb->query(
 			$wpdb->prepare(
-				'UPDATE %i SET revoked_at = %s WHERE project_id = %d AND client_id = %d AND purpose = %s AND consumed_at IS NULL AND revoked_at IS NULL',
+				'UPDATE %i SET revoked_at = %s WHERE project_id = %d AND client_id = %d AND purpose = %s AND csrf_hash = %s AND consumed_at IS NULL AND revoked_at IS NULL',
 				Schema::table( 'tokens' ),
 				Security::utc_now(),
 				(int) $project->id,
 				(int) $client->id,
-				'otp'
-			)
+				'otp',
+				self::otp_owner( $session )
+			) ?? ''
 		);
 
+		if ( false === $revoked ) {
+			return false;
+		}
 		$code = str_pad( (string) random_int( 0, 999999 ), 6, '0', STR_PAD_LEFT );
 		$hash = hash( 'sha256', $code . (string) $session->token_hash );
 
@@ -477,7 +624,7 @@ final class Portal {
 				'client_id'     => (int) $client->id,
 				'purpose'       => 'otp',
 				'token_hash'    => $hash,
-				'csrf_hash'     => null,
+				'csrf_hash'     => self::otp_owner( $session ),
 				'otp_verified'  => 0,
 				'attempt_count' => 0,
 				'expires_at'    => gmdate( 'Y-m-d H:i:s', time() + 10 * MINUTE_IN_SECONDS ),
@@ -501,7 +648,11 @@ final class Portal {
 				$code,
 				(string) $settings['studio_name']
 			);
-			wp_mail( (string) $client->client_email, $subject, $body );
+			if ( ! wp_mail( (string) $client->client_email, $subject, $body ) ) {
+				return false;
+			}
+		} else {
+			return false;
 		}
 
 		Security::audit( 'client:' . (int) $client->id, 'portal.otp_issue', 'project:' . (int) $project->id, 'commit', 'code_issued' );
@@ -512,29 +663,35 @@ final class Portal {
 	 * The live OTP row for this session's project + client, if any.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return object|null Result.
 	 */
 	private static function active_otp_row( array $context ): ?object {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT * FROM %i WHERE project_id = %d AND client_id = %d AND purpose = %s AND consumed_at IS NULL AND revoked_at IS NULL ORDER BY id DESC LIMIT 1',
+				'SELECT * FROM %i WHERE project_id = %d AND client_id = %d AND purpose = %s AND csrf_hash = %s AND consumed_at IS NULL AND revoked_at IS NULL ORDER BY id DESC LIMIT 1',
 				Schema::table( 'tokens' ),
 				(int) $context['project']->id,
 				(int) $context['client']->id,
-				'otp'
+				'otp',
+				self::otp_owner( $context['session'] )
 			)
 		);
-		return $row ? $row : null;
+		return is_object( $row ) ? $row : null;
 	}
 
 	/**
-	 * Render otp page.
+	 * Render the challenge without revealing private project details.
 	 *
-	 * @param array $context Context.
-	 * @return never Result.
+	 * @param string $csrf Session form value.
 	 */
-	private static function render_otp_page( array $context ): never {
+	private static function render_otp_page( string $csrf ): never {
 		$settings = Security::settings();
 		$studio   = (string) $settings['studio_name'];
 
@@ -546,20 +703,21 @@ final class Portal {
 
 		self::page_open( $studio, __( 'Enter your one-time code', 'aperture-core' ) );
 		echo '<h1>' . esc_html( $studio ) . '</h1>';
-		echo '<p><strong>' . esc_html( (string) $context['project']->title ) . '</strong></p>';
 		self::render_notice();
 		echo '<p>' . esc_html__( 'We emailed a 6-digit one-time code to the address on file for this project. Enter it below to continue. The code expires in 10 minutes.', 'aperture-core' ) . '</p>';
 		echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
+		self::csrf_field( $csrf );
 		echo '<input type="hidden" name="aperture_action" value="otp_verify">';
 		echo '<p><label for="ap_code">' . esc_html__( 'One-time code', 'aperture-core' ) . '</label><br>';
 		echo '<input type="text" id="ap_code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></p>';
 		echo '<p><button type="submit">' . esc_html__( 'Verify code', 'aperture-core' ) . '</button></p>';
 		echo '</form>';
 		echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
+		self::csrf_field( $csrf );
 		echo '<input type="hidden" name="aperture_action" value="otp_resend">';
 		echo '<p><button type="submit">' . esc_html__( 'Send a new code', 'aperture-core' ) . '</button></p>';
 		echo '</form>';
-		self::render_logout_form();
+		self::render_logout_form( $csrf );
 		self::page_close();
 	}
 
@@ -567,15 +725,18 @@ final class Portal {
 	 * Handle otp resend.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_otp_resend( array $context ): never {
 		self::require_csrf( $context );
-		if ( ! Security::throttle_check( 'otp_issue_p' . (int) $context['project']->id, 5, 10 * MINUTE_IN_SECONDS ) ) {
+		if ( ! Security::throttle_check( 'otp_issue_s' . self::field( $context['session'], 'id' ), 5, 10 * MINUTE_IN_SECONDS ) ) {
 			Security::audit( 'client:' . (int) $context['client']->id, 'portal.otp_issue', 'project:' . (int) $context['project']->id, 'deny', 'throttled' );
 			self::redirect_with_message( 'err_throttled' );
 		}
-		self::issue_otp( $context['session'], $context['project'], $context['client'] );
+		if ( ! self::issue_otp( $context['session'], $context['project'], $context['client'] ) ) {
+			Security::deny( 'otp_issue_failed' );
+		}
 		self::redirect_with_message( 'otp_sent' );
 	}
 
@@ -583,6 +744,7 @@ final class Portal {
 	 * Handle otp verify.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_otp_verify( array $context ): never {
@@ -591,62 +753,74 @@ final class Portal {
 		$session = $context['session'];
 		$client  = $context['client'];
 
-		if ( ! Security::throttle_check( 'otp_verify_p' . (int) $project->id, 10, 10 * MINUTE_IN_SECONDS ) ) {
-			Security::audit( 'client:' . (int) $client->id, 'portal.otp_verify', 'project:' . (int) $project->id, 'deny', 'throttled' );
-			self::redirect_with_message( 'err_throttled' );
+		$session_id = self::positive_id( self::field( $session, 'id' ) );
+		$project_id = self::positive_id( self::field( $project, 'id' ) );
+		$client_id  = self::positive_id( self::field( $client, 'id' ) );
+		if ( ! Security::throttle_check( 'otp_verify_s' . $session_id, 10, 10 * MINUTE_IN_SECONDS ) ) {
+			Security::deny( 'otp_locked' );
 		}
-
-		$code = isset( $_POST['code'] ) && is_string( $_POST['code'] ) ? trim( sanitize_text_field( wp_unslash( (string) $_POST['code'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
+		$code = Security::posted_identifier( 'code' );
 		$otp  = self::active_otp_row( $context );
-		if ( null === $otp || ! self::token_is_usable( $otp ) || preg_match( '/^\d{6}$/', $code ) !== 1 ) {
-			Security::audit( 'client:' . (int) $client->id, 'portal.otp_verify', 'project:' . (int) $project->id, 'deny', 'otp_unavailable' );
-			self::redirect_with_message( 'err_code' );
+		if ( null === $otp || ! self::token_is_usable( $otp, 'otp' ) ) {
+			Security::deny( null !== $otp && '5' === self::field( $otp, 'attempt_count' ) ? 'otp_locked' : 'otp_unavailable' );
 		}
-
-		// AC-3: the sixth attempt fails even if the code is correct. The
-		// counter is claimed atomically before the code is compared.
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
-		$claimed = $wpdb->query(
-			$wpdb->prepare(
-				'UPDATE %i SET attempt_count = attempt_count + 1 WHERE id = %d AND attempt_count < 5 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > %s',
-				Schema::table( 'tokens' ),
-				(int) $otp->id,
-				Security::utc_now()
-			)
-		);
-		if ( 1 !== $claimed ) {
-			Security::audit( 'client:' . (int) $client->id, 'portal.otp_verify', 'project:' . (int) $project->id, 'deny', 'otp_attempts_exhausted' );
+		$owner     = self::otp_owner( $session );
+		$otp_id    = self::positive_id( self::field( $otp, 'id' ) );
+		$candidate = hash( 'sha256', $code . self::field( $session, 'token_hash' ) );
+		if ( ! preg_match( '/\A[0-9]{6}\z/', $code ) || ! hash_equals( self::field( $otp, 'token_hash' ), $candidate ) ) {
+			$claimed = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE %i SET attempt_count = attempt_count + 1 WHERE id = %d AND project_id = %d AND client_id = %d AND purpose = 'otp' AND csrf_hash = %s AND attempt_count < 5 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > %s",
+					Schema::table( 'tokens' ),
+					$otp_id,
+					$project_id,
+					$client_id,
+					$owner,
+					Security::utc_now()
+				) ?? ''
+			);
+			if ( 1 !== $claimed || '4' === self::field( $otp, 'attempt_count' ) ) {
+				Security::deny( 'otp_locked' );
+			}
+			Security::audit( 'client:' . $client_id, 'portal.otp_verify', 'project:' . $project_id, 'deny', 'otp_mismatch' );
 			self::redirect_with_message( 'err_code' );
 		}
 
-		$candidate = hash( 'sha256', $code . (string) $session->token_hash );
-		if ( ! hash_equals( (string) $otp->token_hash, $candidate ) ) {
-			Security::audit( 'client:' . (int) $client->id, 'portal.otp_verify', 'project:' . (int) $project->id, 'deny', 'otp_mismatch' );
-			self::redirect_with_message( 'err_code' );
-		}
-
-		// One successful use only: consume the code, then verify the session.
+		$now      = Security::utc_now();
 		$consumed = $wpdb->query(
 			$wpdb->prepare(
-				'UPDATE %i SET consumed_at = %s WHERE id = %d AND consumed_at IS NULL',
+				"UPDATE %i SET consumed_at = %s WHERE id = %d AND project_id = %d AND client_id = %d AND purpose = 'otp' AND csrf_hash = %s AND attempt_count < 5 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > %s",
 				Schema::table( 'tokens' ),
-				Security::utc_now(),
-				(int) $otp->id
-			)
+				$now,
+				$otp_id,
+				$project_id,
+				$client_id,
+				$owner,
+				$now
+			) ?? ''
 		);
 		if ( 1 !== $consumed ) {
-			Security::audit( 'client:' . (int) $client->id, 'portal.otp_verify', 'project:' . (int) $project->id, 'deny', 'otp_replay' );
-			self::redirect_with_message( 'err_code' );
+			Security::deny( 'otp_replay' );
 		}
-
-		$wpdb->update(
-			Schema::table( 'tokens' ),
-			array( 'otp_verified' => 1 ),
-			array( 'id' => (int) $session->id ),
-			array( '%d' ),
-			array( '%d' )
+		$promoted = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE %i SET otp_verified = 1 WHERE id = %d AND project_id = %d AND client_id = %d AND purpose = 'session' AND otp_verified = 0 AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > %s",
+				Schema::table( 'tokens' ),
+				$session_id,
+				$project_id,
+				$client_id,
+				Security::utc_now()
+			) ?? ''
 		);
-
+		if ( 1 !== $promoted ) {
+			Security::deny( 'otp_promotion_failed' );
+		}
 		Security::audit( 'client:' . (int) $client->id, 'portal.otp_verify', 'project:' . (int) $project->id, 'commit', 'code_verified' );
 		self::redirect_with_message( 'otp_verified' );
 	}
@@ -661,12 +835,22 @@ final class Portal {
 	 * Originals and finals are never served from this route.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function stream_proof( array $context ): never {
 		$project  = $context['project'];
-		$asset_id = isset( $_GET['asset'] ) ? absint( $_GET['asset'] ) : 0;
+		$raw      = filter_var( wp_unslash( $_GET['asset'] ?? '' ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[1-9][0-9]{0,18}\z/' ) ) );
+		$asset_id = is_string( $raw ) ? self::positive_id( $raw ) : 0;
+		if ( 0 === $asset_id ) {
+			Security::deny( 'revision_mismatch', 404 );
+		}
 
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$asset = $wpdb->get_row(
 			$wpdb->prepare(
@@ -678,14 +862,17 @@ final class Portal {
 				(int) $project->proofing_revision
 			)
 		);
-		if ( null === $asset ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.proof_view', 'project:' . (int) $project->id, 'deny', 'asset_not_in_scope' );
-			status_header( 404 );
-			exit( esc_html__( 'File unavailable.', 'aperture-core' ) );
+		if ( ! is_object( $asset ) ) {
+			Security::deny( 'revision_mismatch', 404 );
+		}
+
+		$file = Media::open_private_file( (int) self::field( $project, 'id' ), 'proofs', self::field( $asset, 'derivative_rel_path' ) );
+		if ( null === $file ) {
+			Security::deny( 'storage_containment_denied', 404 );
 		}
 
 		Media::stream_private_file(
-			(string) $asset->derivative_rel_path,
+			$file,
 			(string) $asset->mime_type,
 			(string) $asset->display_label,
 			true
@@ -699,6 +886,11 @@ final class Portal {
 	 * @return object[]
 	 */
 	private static function current_proofs( object $project ): array {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -709,7 +901,7 @@ final class Portal {
 				(int) $project->proofing_revision
 			)
 		);
-		return is_array( $rows ) ? $rows : array();
+		return is_array( $rows ) ? array_filter( $rows, 'is_object' ) : array();
 	}
 
 	/**
@@ -719,6 +911,11 @@ final class Portal {
 	 * @return array<int, object>
 	 */
 	private static function selection_map( object $project ): array {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -730,6 +927,9 @@ final class Portal {
 		);
 		$map  = array();
 		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			if ( ! is_object( $row ) ) {
+				Security::deny( 'invalid_selection' );
+			}
 			$map[ (int) $row->asset_id ] = $row;
 		}
 		return $map;
@@ -742,6 +942,11 @@ final class Portal {
 	 * @return object|null Result.
 	 */
 	private static function approval_for_current_revision( object $project ): ?object {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
@@ -751,7 +956,7 @@ final class Portal {
 				(int) $project->proofing_revision
 			)
 		);
-		return $row ? $row : null;
+		return is_object( $row ) ? $row : null;
 	}
 
 	/**
@@ -779,6 +984,7 @@ final class Portal {
 	 * Render hub.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function render_hub( array $context ): never {
@@ -786,6 +992,13 @@ final class Portal {
 		$settings = Security::settings();
 		$studio   = (string) $settings['studio_name'];
 		$status   = (string) $project->status;
+		if ( 'download' === $context['purpose'] ) {
+			self::page_open( $studio, __( 'Downloads', 'aperture-core' ) );
+			self::render_notice();
+			self::render_downloads_section( $context );
+			self::render_logout_form( $context['csrf'] );
+			self::page_close();
+		}
 		$approval = self::approval_for_current_revision( $project );
 		$proofs   = self::current_proofs( $project );
 		$sel_map  = self::selection_map( $project );
@@ -817,13 +1030,11 @@ final class Portal {
 			echo '</section>';
 		}
 
-		if ( 'released' === $status ) {
-			self::render_downloads_section( $context );
-		} elseif ( 'approved' === $status ) {
-			echo '<p>' . esc_html__( 'Your finished photos are being prepared. This page will offer downloads once the studio releases them.', 'aperture-core' ) . '</p>';
+		if ( in_array( $status, array( 'approved', 'released' ), true ) ) {
+			echo '<p>' . esc_html__( 'Use the separate delivery link from the studio to download your finished photos.', 'aperture-core' ) . '</p>';
 		} elseif ( 'proofing' !== $status ) {
 			echo '<p>' . esc_html__( 'This gallery is not open yet. If you were expecting access, contact the studio for help.', 'aperture-core' ) . '</p>';
-			self::render_logout_form();
+			self::render_logout_form( $context['csrf'] );
 			self::page_close();
 		}
 
@@ -841,11 +1052,12 @@ final class Portal {
 			$comment  = null !== $sel ? (string) ( $sel->client_comment ?? '' ) : '';
 			$img_url  = add_query_arg(
 				array(
-					'aperture'        => 'portal',
-					'aperture_action' => 'proof',
-					'asset'           => $asset_id,
+					'aperture'          => 'portal',
+					'aperture_action'   => 'proof',
+					'asset'             => $asset_id,
+					'proofing_revision' => self::field( $project, 'proofing_revision' ),
 				),
-				home_url( '/' )
+				Security::private_home_url()
 			);
 			echo '<figure>';
 			echo '<img src="' . esc_url( $img_url ) . '" alt="' . esc_attr( (string) $proof->display_label ) . '" loading="lazy" style="max-width:100%;height:auto;">';
@@ -855,7 +1067,10 @@ final class Portal {
 
 			if ( $editable ) {
 				echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
+				self::csrf_field( $context['csrf'] );
 				echo '<input type="hidden" name="aperture_action" value="select">';
+				echo '<input type="hidden" name="project_id" value="' . esc_attr( self::field( $project, 'id' ) ) . '">';
+				echo '<input type="hidden" name="proofing_revision" value="' . esc_attr( self::field( $project, 'proofing_revision' ) ) . '">';
 				echo '<input type="hidden" name="asset_id" value="' . (int) $asset_id . '">';
 				echo '<p><label><input type="checkbox" name="selected" value="1"' . ( $is_sel ? ' checked' : '' ) . '> ' . esc_html__( 'Select this photo', 'aperture-core' ) . '</label></p>';
 				echo '<p><label for="ap_comment_' . (int) $asset_id . '">' . esc_html__( 'Comment for the studio', 'aperture-core' ) . '</label><br>';
@@ -889,7 +1104,10 @@ final class Portal {
 				}
 				echo '</ul>';
 				echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
+				self::csrf_field( $context['csrf'] );
 				echo '<input type="hidden" name="aperture_action" value="approve">';
+				echo '<input type="hidden" name="project_id" value="' . esc_attr( self::field( $project, 'id' ) ) . '">';
+				echo '<input type="hidden" name="proofing_revision" value="' . esc_attr( self::field( $project, 'proofing_revision' ) ) . '">';
 				echo '<p><label><input type="checkbox" name="confirm" value="1" required> ' . esc_html__( 'I confirm this selection and price. Approving locks this round.', 'aperture-core' ) . '</label></p>';
 				echo '<p><button type="submit">' . esc_html__( 'Confirm approval', 'aperture-core' ) . '</button></p>';
 				echo '</form>';
@@ -897,7 +1115,7 @@ final class Portal {
 			echo '</section>';
 		}
 
-		self::render_logout_form();
+		self::render_logout_form( $context['csrf'] );
 		self::page_close();
 	}
 
@@ -909,6 +1127,7 @@ final class Portal {
 	 * Handle select.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_select( array $context ): never {
@@ -920,8 +1139,13 @@ final class Portal {
 			self::redirect_with_message( 'err_locked' );
 		}
 
-		$asset_id = isset( $_POST['asset_id'] ) ? absint( $_POST['asset_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
+		$asset_id = Security::posted_id( 'asset_id' );
 
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$asset = $wpdb->get_row(
 			$wpdb->prepare(
@@ -933,9 +1157,8 @@ final class Portal {
 				(int) $project->proofing_revision
 			)
 		);
-		if ( null === $asset ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.select', 'project:' . (int) $project->id, 'deny', 'asset_not_in_scope' );
-			self::redirect_with_message( 'err_invalid' );
+		if ( ! is_object( $asset ) ) {
+			Security::deny( 'revision_mismatch', 404 );
 		}
 
 		$selected = isset( $_POST['selected'] ) && '1' === sanitize_text_field( wp_unslash( (string) $_POST['selected'] ) ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
@@ -955,7 +1178,7 @@ final class Portal {
 				$selected,
 				$comment,
 				Security::utc_now()
-			)
+			) ?? ''
 		);
 
 		self::redirect_with_message( 'saved' );
@@ -969,6 +1192,7 @@ final class Portal {
 	 * Handle approve.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_approve( array $context ): never {
@@ -984,6 +1208,11 @@ final class Portal {
 			self::redirect_with_message( 'err_locked' );
 		}
 
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$lock_name = 'aperture_approve_' . (int) $project->id;
 		$locked    = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock_name ) ) === 1;
@@ -1006,6 +1235,9 @@ final class Portal {
 			);
 			$selected_ids = array();
 			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+				if ( ! is_object( $row ) ) {
+					Security::deny( 'invalid_selection' );
+				}
 				$selected_ids[] = (int) $row->asset_id;
 			}
 			if ( array() === $selected_ids ) {
@@ -1072,7 +1304,7 @@ final class Portal {
 			self::redirect_with_message( 'approved' );
 		} finally {
 			if ( $locked ) {
-				$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+				$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) ?? '' );
 			}
 		}
 	}
@@ -1094,16 +1326,21 @@ final class Portal {
 			return null;
 		}
 
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$release = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT * FROM %i WHERE project_id = %d AND proofing_revision = %d AND revoked_at IS NULL ORDER BY id DESC LIMIT 1',
+				'SELECT * FROM %i WHERE project_id = %d AND proofing_revision = %d ORDER BY id DESC LIMIT 1',
 				Schema::table( 'releases' ),
 				(int) $project->id,
 				(int) $project->proofing_revision
 			)
 		);
-		if ( null === $release ) {
+		if ( ! is_object( $release ) || null !== $release->revoked_at ) {
 			return null;
 		}
 		if ( (string) $release->expires_at <= Security::utc_now() ) {
@@ -1122,7 +1359,7 @@ final class Portal {
 				(int) $release->proofing_revision
 			)
 		);
-		if ( null === $approval ) {
+		if ( ! is_object( $approval ) ) {
 			return null;
 		}
 
@@ -1130,37 +1367,16 @@ final class Portal {
 	}
 
 	/**
-	 * Download entitlement for this session: a live (non-revoked, unexpired)
-	 * download grant row for the same project + client, minted at or after
-	 * the active release was created. The tokens table has no release
-	 * column, so the created_at binding is what stops a token minted under
-	 * an earlier release from becoming valid again after a revoke/restore
-	 * or re-release cycle. The comparison is INCLUSIVE: release and token
-	 * are routinely minted in the same MySQL DATETIME second, and an equal
-	 * timestamp must pass. Admin also revokes these rows on revoke / reopen
-	 * / full refund, so their existence tracks the grant. Note PY-3: a
-	 * partial-refund hold alone does NOT remove an already-active release,
-	 * so it is deliberately not checked here.
+	 * A live grant elsewhere on the project cannot authorize this session.
 	 *
-	 * @param object $project Project.
-	 * @param object $client Client.
-	 * @param object $release Release.
-	 * @return bool Result.
+	 * @param array{project:object,purpose:string,release_id:int} $context Session scope.
 	 */
-	private static function has_live_download_grant( object $project, object $client, object $release ): bool {
-		global $wpdb;
-		$count = (int) $wpdb->get_var(
-			$wpdb->prepare(
-				'SELECT COUNT(*) FROM %i WHERE project_id = %d AND client_id = %d AND purpose = %s AND revoked_at IS NULL AND expires_at > %s AND created_at >= %s',
-				Schema::table( 'tokens' ),
-				(int) $project->id,
-				(int) $client->id,
-				'download',
-				Security::utc_now(),
-				(string) $release->created_at
-			)
-		);
-		return $count > 0;
+	private static function bound_release( array $context ): ?object {
+		if ( 'download' !== $context['purpose'] ) {
+			return null;
+		}
+		$release = self::active_release( $context['project'] );
+		return null !== $release && self::field( $release, 'id' ) === (string) $context['release_id'] ? $release : null;
 	}
 
 	/**
@@ -1193,15 +1409,15 @@ final class Portal {
 	 * Render downloads section.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return void
 	 */
 	private static function render_downloads_section( array $context ): void {
-		$project = $context['project'];
-		$release = self::active_release( $project );
+		$release = self::bound_release( $context );
 
 		echo '<section aria-label="' . esc_attr__( 'Downloads', 'aperture-core' ) . '">';
 		echo '<h2>' . esc_html__( 'Downloads', 'aperture-core' ) . '</h2>';
-		if ( null === $release || ! self::has_live_download_grant( $project, $context['client'], $release ) ) {
+		if ( null === $release ) {
 			echo '<p>' . esc_html__( 'Downloads are not available right now. If you were expecting access, contact the studio for help.', 'aperture-core' ) . '</p>';
 			echo '</section>';
 			return;
@@ -1226,7 +1442,9 @@ final class Portal {
 		foreach ( $manifest as $entry ) {
 			echo '<li>' . esc_html( '' !== $entry['display_label'] ? $entry['display_label'] : sprintf( /* translators: %d: Photo asset ID. */ __( 'Photo %d', 'aperture-core' ), (int) $entry['final_asset_id'] ) );
 			echo ' <form method="post" action="' . esc_url( self::download_url() ) . '" style="display:inline;">';
+			self::csrf_field( $context['csrf'] );
 			echo '<input type="hidden" name="aperture_action" value="download_file">';
+			echo '<input type="hidden" name="release_id" value="' . esc_attr( self::field( $release, 'id' ) ) . '">';
 			echo '<input type="hidden" name="asset_id" value="' . (int) $entry['final_asset_id'] . '">';
 			echo '<button type="submit">' . esc_html__( 'Download', 'aperture-core' ) . '</button>';
 			echo '</form></li>';
@@ -1234,7 +1452,9 @@ final class Portal {
 		echo '</ul>';
 
 		echo '<form method="post" action="' . esc_url( self::download_url() ) . '">';
+		self::csrf_field( $context['csrf'] );
 		echo '<input type="hidden" name="aperture_action" value="download_zip">';
+		echo '<input type="hidden" name="release_id" value="' . esc_attr( self::field( $release, 'id' ) ) . '">';
 		echo '<p><button type="submit">' . esc_html__( 'Download all as ZIP', 'aperture-core' ) . '</button></p>';
 		echo '</form>';
 		echo '</section>';
@@ -1245,16 +1465,14 @@ final class Portal {
 	 * grant, active release. Returns the release or denies generically.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return object Result.
 	 */
 	private static function gate_download( array $context ): object {
 		self::require_csrf( $context );
-		$project = $context['project'];
-
-		$release = self::active_release( $project );
-		if ( null === $release || ! self::has_live_download_grant( $project, $context['client'], $release ) ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'no_active_grant' );
-			self::redirect_with_message( 'err_download' );
+		$release = self::bound_release( $context );
+		if ( null === $release || Security::posted_identifier( 'release_id' ) !== self::field( $release, 'id' ) ) {
+			Security::deny( 'no_active_grant' );
 		}
 		return $release;
 	}
@@ -1268,6 +1486,11 @@ final class Portal {
 	 * @return bool Result.
 	 */
 	private static function claim_download( object $release ): bool {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$claimed = $wpdb->query(
 			$wpdb->prepare(
@@ -1275,7 +1498,7 @@ final class Portal {
 				Schema::table( 'releases' ),
 				(int) $release->id,
 				Security::utc_now()
-			)
+			) ?? ''
 		);
 		return 1 === $claimed;
 	}
@@ -1284,12 +1507,13 @@ final class Portal {
 	 * Handle download file.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_download_file( array $context ): never {
 		$release  = self::gate_download( $context );
 		$project  = $context['project'];
-		$asset_id = isset( $_POST['asset_id'] ) ? absint( $_POST['asset_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
+		$asset_id = Security::posted_id( 'asset_id' );
 
 		// DL-4: only finals frozen into THIS release's manifest are
 		// reachable, and they are served from the manifest's stored path —
@@ -1302,10 +1526,14 @@ final class Portal {
 			}
 		}
 		if ( null === $match ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'asset_not_in_manifest' );
-			self::redirect_with_message( 'err_download' );
+			Security::deny( 'project_scope_denied' );
 		}
 
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$asset = $wpdb->get_row(
 			$wpdb->prepare(
@@ -1317,9 +1545,13 @@ final class Portal {
 				'final'
 			)
 		);
-		if ( null === $asset ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'final_not_found' );
-			self::redirect_with_message( 'err_download' );
+		if ( ! is_object( $asset ) || self::field( $asset, 'derivative_rel_path' ) !== $match['derivative_rel_path'] ) {
+			Security::deny( 'manifest_mismatch', 404 );
+		}
+
+		$file = Media::open_private_file( (int) self::field( $project, 'id' ), 'finals', $match['derivative_rel_path'] );
+		if ( null === $file ) {
+			Security::deny( 'storage_containment_denied', 404 );
 		}
 
 		if ( ! self::claim_download( $release ) ) {
@@ -1327,9 +1559,9 @@ final class Portal {
 			self::redirect_with_message( 'err_download' );
 		}
 
-		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'file_downloaded' );
+		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'file_transfer_started' );
 		Media::stream_private_file(
-			$match['derivative_rel_path'],
+			$file,
 			(string) $asset->mime_type,
 			'' !== $match['display_label'] ? $match['display_label'] : (string) $asset->display_label,
 			false
@@ -1340,15 +1572,20 @@ final class Portal {
 	 * Handle download zip.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_download_zip( array $context ): never {
 		$release = self::gate_download( $context );
 		$project = $context['project'];
 
-		if ( '' === (string) $release->zip_rel_path ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'zip_missing' );
-			self::redirect_with_message( 'err_download' );
+		if ( self::field( $release, 'project_id' ) !== self::field( $project, 'id' ) ) {
+			Security::deny( 'manifest_mismatch', 404 );
+		}
+
+		$file = Media::open_private_file( (int) self::field( $project, 'id' ), 'archives', self::field( $release, 'zip_rel_path' ) );
+		if ( null === $file ) {
+			Security::deny( 'storage_containment_denied', 404 );
 		}
 
 		if ( ! self::claim_download( $release ) ) {
@@ -1356,9 +1593,9 @@ final class Portal {
 			self::redirect_with_message( 'err_download' );
 		}
 
-		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'zip_downloaded' );
+		Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'commit', 'zip_transfer_started' );
 		Media::stream_private_file(
-			(string) $release->zip_rel_path,
+			$file,
 			'application/zip',
 			'release-' . (int) $release->id . '.zip',
 			false
@@ -1373,13 +1610,19 @@ final class Portal {
 	 * Handle logout.
 	 *
 	 * @param array $context Context.
+	 * @phpstan-param PortalContext $context
 	 * @return never Result.
 	 */
 	private static function handle_logout( array $context ): never {
 		self::require_csrf( $context );
 
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
-		$wpdb->update(
+		$revoked = $wpdb->update(
 			Schema::table( 'tokens' ),
 			array( 'revoked_at' => Security::utc_now() ),
 			array( 'id' => (int) $context['session']->id ),
@@ -1389,18 +1632,22 @@ final class Portal {
 		self::clear_cookie( self::SESSION_COOKIE );
 		self::clear_cookie( self::CSRF_COOKIE );
 
+		if ( 1 !== $revoked ) {
+			Security::deny( 'logout_failed' );
+		}
 		Security::audit( 'client:' . (int) $context['client']->id, 'portal.logout', 'project:' . (int) $context['project']->id, 'commit', 'session_revoked' );
-		wp_safe_redirect( home_url( '/' ) );
+		wp_safe_redirect( Security::private_home_url() );
 		exit;
 	}
 
 	/**
 	 * Render logout form.
 	 *
-	 * @return void
+	 * @param string $csrf Session form value.
 	 */
-	private static function render_logout_form(): void {
+	private static function render_logout_form( string $csrf ): void {
 		echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
+		self::csrf_field( $csrf );
 		echo '<input type="hidden" name="aperture_action" value="logout">';
 		echo '<p><button type="submit">' . esc_html__( 'Sign out of this gallery', 'aperture-core' ) . '</button></p>';
 		echo '</form>';
@@ -1413,35 +1660,46 @@ final class Portal {
 	/**
 	 * Find token.
 	 *
-	 * @param string $raw_token Raw token.
+	 * @param string $digest Stored digest.
 	 * @param string $purpose Purpose.
 	 * @return object|null Result.
 	 */
-	private static function find_token( string $raw_token, string $purpose ): ?object {
+	private static function find_token( string $digest, string $purpose ): ?object {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
 				'SELECT * FROM %i WHERE token_hash = %s AND purpose = %s LIMIT 1',
 				Schema::table( 'tokens' ),
-				hash( 'sha256', $raw_token ),
+				$digest,
 				$purpose
 			)
 		);
-		return $row ? $row : null;
+		return is_object( $row ) && hash_equals( self::field( $row, 'token_hash' ), $digest ) ? $row : null;
 	}
 
 	/**
-	 * A stored token is usable only while unrevoked and unexpired
-	 * (string comparison is exact for the UTC 'Y-m-d H:i:s' format).
+	 * Validate the row itself. Grant and session parents are checked in grant_context().
 	 *
-	 * @param object $token Token.
-	 * @return bool Result.
+	 * @param object $token   Stored token.
+	 * @param string $purpose Required purpose.
 	 */
-	private static function token_is_usable( object $token ): bool {
-		if ( null !== $token->revoked_at ) {
+	private static function token_is_usable( object $token, string $purpose ): bool {
+		$row = get_object_vars( $token );
+		if ( ( $row['purpose'] ?? null ) !== $purpose || ! array_key_exists( 'revoked_at', $row )
+			|| ! array_key_exists( 'consumed_at', $row ) || null !== $row['revoked_at'] || null !== $row['consumed_at']
+			|| self::field( $token, 'expires_at' ) <= Security::utc_now() ) {
 			return false;
 		}
-		return (string) $token->expires_at > Security::utc_now();
+		return match ( $purpose ) {
+			'invite', 'download', 'session' => true,
+			'otp' => 1 === preg_match( '/\A[0-4]\z/', self::field( $token, 'attempt_count' ) ),
+			default => false,
+		};
 	}
 
 	/**
@@ -1454,6 +1712,11 @@ final class Portal {
 		if ( $project_id <= 0 ) {
 			return null;
 		}
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
@@ -1462,7 +1725,7 @@ final class Portal {
 				$project_id
 			)
 		);
-		return $row ? $row : null;
+		return is_object( $row ) ? $row : null;
 	}
 
 	/**
@@ -1475,15 +1738,20 @@ final class Portal {
 		if ( $client_id <= 0 ) {
 			return null;
 		}
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT * FROM %i WHERE id = %d',
+				'SELECT * FROM %i WHERE id = %d AND erased_at IS NULL',
 				Schema::table( 'clients' ),
 				$client_id
 			)
 		);
-		if ( null === $row || null !== $row->erased_at ) {
+		if ( ! is_object( $row ) || null !== $row->erased_at ) {
 			return null;
 		}
 		return $row;
@@ -1495,7 +1763,7 @@ final class Portal {
 	 * @return string Result.
 	 */
 	private static function portal_url(): string {
-		return add_query_arg( array( 'aperture' => 'portal' ), home_url( '/' ) );
+		return add_query_arg( array( 'aperture' => 'portal' ), Security::private_home_url() );
 	}
 
 	/**
@@ -1504,7 +1772,7 @@ final class Portal {
 	 * @return string Result.
 	 */
 	private static function download_url(): string {
-		return add_query_arg( array( 'aperture' => 'download' ), home_url( '/' ) );
+		return add_query_arg( array( 'aperture' => 'download' ), Security::private_home_url() );
 	}
 
 	/**

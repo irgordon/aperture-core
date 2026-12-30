@@ -410,28 +410,19 @@ final class Privacy {
 
 		// All batched work is finished: count the history that must be
 		// retained, then pseudonymize the identity mapping itself.
-		$project_ids = $wpdb->get_col(
+		$retained = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				'SELECT id FROM %i WHERE client_id = %d',
+				'SELECT (SELECT COUNT(*) FROM %i a INNER JOIN %i p ON p.id = a.project_id WHERE p.client_id = %d)'
+				. ' + (SELECT COUNT(*) FROM %i m INNER JOIN %i p ON p.id = m.project_id WHERE p.client_id = %d)',
+				Schema::table( 'approvals' ),
+				Schema::table( 'projects' ),
+				$client_id,
+				Schema::table( 'payments' ),
 				Schema::table( 'projects' ),
 				$client_id
 			)
 		);
 
-		$retained = 0;
-		if ( array() !== $project_ids ) {
-			$ids          = array_map( 'intval', $project_ids );
-			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-			$retained     = (int) $wpdb->get_var(
-				$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The interpolated {$placeholders} is a generated list of %d/%s tokens, one per bound ID; every value is bound through $wpdb->prepare() arguments, and the table name is bound via %i.
-					"SELECT (SELECT COUNT(*) FROM %i WHERE project_id IN ({$placeholders}))" // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The interpolated {$placeholders} is a generated list of %d/%s tokens, one per bound ID; every value is bound through $wpdb->prepare() arguments, and the table name is bound via %i.
-					. " + (SELECT COUNT(*) FROM %i WHERE project_id IN ({$placeholders}))", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The interpolated {$placeholders} is a generated list of %d/%s tokens, one per bound ID; every value is bound through $wpdb->prepare() arguments, and the table name is bound via %i.
-					Schema::table( 'approvals' ),
-					Schema::table( 'payments' ),
-					...array_merge( $ids, $ids )
-				)
-			);
-		}
 		$response['items_retained'] = $retained;
 		if ( $retained > 0 ) {
 			$response['messages'][] = __( 'Aperture Core retained approval and payment records for this client without their identity, as required for the studio\'s financial and approval history.', 'aperture-core' );

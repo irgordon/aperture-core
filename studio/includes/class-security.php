@@ -192,6 +192,191 @@ final class Security {
 	}
 
 	/**
+	 * Compare HTTP origins using the effective port. Reject ambiguous authorities.
+	 *
+	 * @param string $url Absolute HTTP URL or serialized origin.
+	 * @param bool   $bare Whether paths and queries are forbidden.
+	 * @return array{string,string,int}|null
+	 */
+	private static function origin_tuple( string $url, bool $bare = false ): ?array {
+		if ( preg_match( '/[\x00-\x20\x7f\\\\#]/', $url ) ) {
+			return null;
+		}
+		$pattern = '~\A(https?)://([a-z0-9._-]+|\[[a-f0-9:]+\])(?::([1-9][0-9]{0,4}))?~i';
+		if ( ! preg_match( $pattern, $url, $parts ) ) {
+			return null;
+		}
+		$tail = substr( $url, strlen( $parts[0] ) );
+		if ( '' !== $tail && ( $bare || ! str_starts_with( $tail, '/' ) ) ) {
+			return null;
+		}
+		$scheme = strtolower( $parts[1] );
+		$port   = isset( $parts[3] ) ? (int) $parts[3] : ( 'https' === $scheme ? 443 : 80 );
+		return $port <= 65535 ? array( $scheme, strtolower( $parts[2] ), $port ) : null;
+	}
+
+	/**
+	 * Read one printable ASCII request field without silently rewriting it.
+	 *
+	 * @param string $key Server field name.
+	 */
+	private static function request_field( string $key ): string {
+		if ( ! isset( $_SERVER[ $key ] ) || ! is_string( $_SERVER[ $key ] ) ) {
+			return '';
+		}
+		$value = filter_var( wp_unslash( $_SERVER[ $key ] ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[!-~]+\z/' ) ) );
+		return is_string( $value ) ? $value : '';
+	}
+
+	/** Return the exact request method, failing closed on absent input. */
+	public static function request_method(): string {
+		return self::request_field( 'REQUEST_METHOD' );
+	}
+
+	/** Accept HTTP only for explicitly configured, local loopback fixtures. */
+	public static function transport_is_secure(): bool {
+		if ( is_ssl() ) {
+			return true;
+		}
+		if ( ! defined( 'APERTURE_CORE_ALLOW_LOOPBACK_HTTP' ) || true !== constant( 'APERTURE_CORE_ALLOW_LOOPBACK_HTTP' )
+			|| 'local' !== wp_get_environment_type() ) {
+			return false;
+		}
+		$peer = self::request_field( 'REMOTE_ADDR' );
+		$host = self::request_field( 'HTTP_HOST' );
+		if ( ! in_array( $peer, array( '127.0.0.1', '::1' ), true ) ) {
+			return false;
+		}
+		$request = self::origin_tuple( 'http://' . $host, true );
+		return null !== $request && in_array( $request[1], array( '127.0.0.1', '[::1]', 'localhost' ), true )
+			&& self::origin_tuple( home_url( '/' ) ) === $request;
+	}
+
+	/** Build a private route on the configured site, retaining subdirectory installs. */
+	public static function private_home_url(): string {
+		return home_url( '/', ! is_ssl() && self::transport_is_secure() ? 'http' : 'https' );
+	}
+
+	/** Enforce transport at HTTP entrypoints only. */
+	public static function require_secure_transport(): void {
+		if ( ! self::transport_is_secure() ) {
+			self::deny( 'transport' );
+		}
+	}
+
+	/** Require positive evidence of same-origin submission alongside CSRF validation. */
+	public static function request_origin_is_valid(): bool {
+		$bare = array_key_exists( 'HTTP_ORIGIN', $_SERVER );
+		if ( ! $bare && ! array_key_exists( 'HTTP_REFERER', $_SERVER ) ) {
+			return false;
+		}
+		$url  = self::request_field( $bare ? 'HTTP_ORIGIN' : 'HTTP_REFERER' );
+		$site = self::origin_tuple( self::private_home_url() );
+		if ( null === $site ) {
+			return false;
+		}
+		// A no-referrer HTML form can send Origin: null. Require browser
+		// confirmation of same-origin navigation to the configured authority.
+		if ( $bare && 'null' === $url ) {
+			$authority = $site[0] . '://' . self::request_field( 'HTTP_HOST' );
+			return 'same-origin' === self::request_field( 'HTTP_SEC_FETCH_SITE' )
+				&& ! array_key_exists( 'HTTP_REFERER', $_SERVER )
+				&& self::origin_tuple( $authority, true ) === $site;
+		}
+		return self::origin_tuple( $url, $bare ) === $site;
+	}
+
+	/** Enforce POST before any Studio admin action reads its payload. */
+	public static function require_post(): void {
+		self::require_secure_transport();
+		if ( 'POST' !== self::request_method() ) {
+			self::deny( 'invalid_method', 405 );
+		}
+	}
+
+	/**
+	 * Bind a random download secret to exactly one release under schema 1.0.0.
+	 *
+	 * @param string $secret     Lowercase hex secret.
+	 * @param int    $release_id Issued release.
+	 */
+	public static function download_digest( string $secret, int $release_id ): string {
+		return hash( 'sha256', 'ap_dl_v1|' . $secret . '|' . $release_id );
+	}
+
+	/**
+	 * Read a strict form identifier for nonce verification before loading objects.
+	 *
+	 * @param string $key Expected field.
+	 */
+	public static function posted_identifier( string $key ): string {
+		$value = filter_var( wp_unslash( $_POST[ $key ] ?? '' ), FILTER_VALIDATE_REGEXP, array( 'options' => array( 'regexp' => '/\A[a-zA-Z0-9_]+\z/' ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Only the nonce and its scope may be read before verification.
+		return is_string( $value ) ? $value : '';
+	}
+
+	/**
+	 * Reject malformed and out-of-range identifiers without coercion.
+	 *
+	 * @param string $key Form field.
+	 */
+	public static function posted_id( string $key ): int {
+		$value = self::posted_identifier( $key );
+		$id    = (int) $value;
+		if ( 1 > $id || (string) $id !== $value ) {
+			self::deny( 'project_scope_denied' );
+		}
+		return $id;
+	}
+
+	/**
+	 * Require the result of WordPress nonce verification at the handler boundary.
+	 *
+	 * @param int|false $result WordPress tick or failure.
+	 */
+	public static function require_admin_nonce( int|false $result ): void {
+		if ( ! in_array( $result, array( 1, 2 ), true ) ) {
+			self::deny( 'nonce_invalid' );
+		}
+	}
+
+	/**
+	 * Deny without exposing database errors or writing to an unverified schema.
+	 *
+	 * @param string $reason Internal reason code only.
+	 * @param int    $status HTTP denial status.
+	 */
+	public static function deny( string $reason, int $status = 403 ): never {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		self::send_private_nocache_headers();
+		$logged = false;
+		try {
+			$previous = $wpdb->suppress_errors();
+			try {
+				$logged = true === Schema::maybe_upgrade()
+					&& self::audit( 'wp:' . get_current_user_id(), 'request.denied', 'studio:0', 'deny', $reason );
+			} finally {
+				$wpdb->suppress_errors( $previous );
+			}
+		} catch ( \Throwable ) {
+			// Never include exception text, request data, or SQL in the fallback.
+			$logged = false;
+		}
+		if ( ! $logged ) {
+			error_log( 'Aperture: request denied, audit unavailable.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Required redacted fallback when the audit store is unavailable.
+		}
+		status_header( in_array( $status, array( 403, 404, 405 ), true ) ? $status : 403 );
+		if ( 405 === $status ) {
+			header( 'portal_method' === $reason ? 'Allow: GET, POST' : 'Allow: POST' );
+		}
+		exit( esc_html__( 'Request denied.', 'aperture-core' ) );
+	}
+
+	/**
 	 * Enforce SEC-016: exclude all private pages, metadata, streams, and errors from shared caches.
 	 */
 	public static function send_private_nocache_headers(): void {
@@ -217,6 +402,10 @@ final class Security {
 		$trimmed = trim( $raw_path );
 		if ( '' === $trimmed || str_contains( $trimmed, "\0" ) ) {
 			return new \WP_Error( 'bad_storage_path', __( 'Storage directory path cannot be empty.', 'aperture-core' ) );
+		}
+
+		if ( is_link( untrailingslashit( $trimmed ) ) ) {
+			return new \WP_Error( 'unusable_storage', __( 'Private storage cannot be a symbolic link.', 'aperture-core' ) );
 		}
 
 		if ( ! is_dir( $trimmed ) ) {
@@ -288,11 +477,11 @@ final class Security {
 	 */
 	private static function harden_directory( string $real_dir ): void {
 		$htaccess = $real_dir . DIRECTORY_SEPARATOR . '.htaccess';
-		if ( ! file_exists( $htaccess ) ) {
+		if ( ! is_link( $htaccess ) && ! file_exists( $htaccess ) ) {
 			@file_put_contents( $htaccess, "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n" );
 		}
 		$index = $real_dir . DIRECTORY_SEPARATOR . 'index.php';
-		if ( ! file_exists( $index ) ) {
+		if ( ! is_link( $index ) && ! file_exists( $index ) ) {
 			@file_put_contents( $index, "<?php\nhttp_response_code(403);\nexit;\n" );
 		}
 	}
@@ -308,6 +497,25 @@ final class Security {
 	}
 
 	/**
+	 * Check the exact generated directory before any file lookup or creation.
+	 * resolve_contained_path() verifies each canonical parent and rejects links.
+	 *
+	 * @param int    $project_id Authorized project.
+	 * @param string $category   Expected media directory.
+	 * @param string $key        Relative storage key.
+	 * @param bool   $must_exist Require an existing regular file.
+	 * @return string|\WP_Error Verified path or a generic refusal.
+	 */
+	public static function resolve_project_path( int $project_id, string $category, string $key, bool $must_exist = true ): string|\WP_Error {
+		if ( $project_id <= 0 || ! in_array( $category, array( 'proofs', 'finals', 'archives' ), true )
+			|| dirname( $key ) !== $category . '/p' . $project_id ) {
+			return new \WP_Error( 'storage_containment_denied', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
+		}
+
+		return self::resolve_contained_path( $key, $must_exist );
+	}
+
+	/**
 	 * Resolve relative server-generated key strictly inside the verified private storage root (SEC-009).
 	 *
 	 * @param string $rel_path   Relative storage key.
@@ -315,43 +523,38 @@ final class Security {
 	 * @return string|\WP_Error Resolved absolute path, or an error.
 	 */
 	public static function resolve_contained_path( string $rel_path, bool $must_exist = true ): string|\WP_Error {
-		if ( '' === $rel_path || str_contains( $rel_path, '..' ) || str_contains( $rel_path, "\0" ) ) {
+		if ( ! preg_match( '#\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+\z#', $rel_path ) ) {
 			return new \WP_Error( 'invalid_rel_path', __( 'Invalid storage key.', 'aperture-core' ) );
 		}
 
-		$root = self::get_storage_root();
-		if ( is_wp_error( $root ) ) {
-			return $root;
+		clearstatcache( true );
+		$dir = self::get_storage_root();
+		if ( is_wp_error( $dir ) ) {
+			return $dir;
 		}
 
-		$clean_rel = ltrim( str_replace( array( '/', '\\' ), DIRECTORY_SEPARATOR, $rel_path ), DIRECTORY_SEPARATOR );
-		$full      = $root . DIRECTORY_SEPARATOR . $clean_rel;
-
-		if ( $must_exist ) {
-			$real_file = realpath( $full );
-			if ( false === $real_file || ! is_file( $real_file ) ) {
-				return new \WP_Error( 'missing_file', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
+		$parts = explode( '/', $rel_path );
+		$leaf  = array_pop( $parts );
+		$error = new \WP_Error( 'media_unavailable', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
+		foreach ( $parts as $part ) {
+			$dir .= DIRECTORY_SEPARATOR . $part;
+			if ( is_link( $dir ) ) {
+				return $error;
 			}
-			if ( ! str_starts_with( $real_file, $root . DIRECTORY_SEPARATOR ) ) {
-				return new \WP_Error( 'containment_violation', __( 'Path containment check failed.', 'aperture-core' ) );
+			if ( ! is_dir( $dir ) && ( $must_exist || ! wp_mkdir_p( $dir ) ) ) {
+				return $error;
 			}
-			return $real_file;
-		}
-
-		$dir = dirname( $full );
-		if ( ! is_dir( $dir ) ) {
-			if ( ! wp_mkdir_p( $dir ) ) {
-				return new \WP_Error( 'mkdir_failed', __( 'Failed to create storage subdirectory.', 'aperture-core' ) );
+			clearstatcache( true );
+			if ( realpath( $dir ) !== $dir || ! is_dir( $dir ) ) {
+				return $error;
 			}
-			@chmod( $dir, 0750 );
 		}
 
-		$real_dir = realpath( $dir );
-		if ( false === $real_dir || ! str_starts_with( $real_dir . DIRECTORY_SEPARATOR, $root . DIRECTORY_SEPARATOR ) ) {
-			return new \WP_Error( 'containment_violation', __( 'Directory containment check failed.', 'aperture-core' ) );
+		$file = $dir . DIRECTORY_SEPARATOR . $leaf;
+		if ( is_link( $file ) || ( $must_exist ? ! is_file( $file ) || realpath( $file ) !== $file : file_exists( $file ) ) ) {
+			return $error;
 		}
-
-		return $real_dir . DIRECTORY_SEPARATOR . basename( $full );
+		return $file;
 	}
 
 	/**
