@@ -981,6 +981,12 @@ final class Portal {
 	// Hub page
 	// ------------------------------------------------------------------
 
+	/** Studio display name for client and photographer views. */
+	private static function studio_name(): string {
+		$name = Security::settings()['studio_name'] ?? '';
+		return is_string( $name ) ? $name : '';
+	}
+
 	/**
 	 * Render hub.
 	 *
@@ -989,10 +995,7 @@ final class Portal {
 	 * @return never Result.
 	 */
 	private static function render_hub( array $context ): never {
-		$project  = $context['project'];
-		$settings = Security::settings();
-		$studio   = (string) $settings['studio_name'];
-		$status   = (string) $project->status;
+		$studio = self::studio_name();
 		if ( 'download' === $context['purpose'] ) {
 			self::page_open( $studio, __( 'Downloads', 'aperture-core' ) );
 			self::render_notice();
@@ -1000,6 +1003,29 @@ final class Portal {
 			self::render_logout_form( $context['csrf'] );
 			self::page_close();
 		}
+		self::render_gallery( $context['project'], $studio, $context['csrf'] );
+	}
+
+	/** Read-only admin view without a client grant, session or CSRF secret. */
+	public static function gallery_preview(): never {
+		$project = Admin::require_preview_project();
+		if ( 'HEAD' === Security::request_method() ) {
+			Security::send_private_nocache_headers();
+			exit;
+		}
+		self::render_gallery( $project, self::studio_name(), null );
+	}
+
+	/**
+	 * Share the proofing layout without granting portal actions to staff.
+	 *
+	 * @param object      $project Authorized project.
+	 * @param string      $studio  Studio name.
+	 * @param string|null $csrf    Verified client secret, absent for admin previews.
+	 */
+	private static function render_gallery( object $project, string $studio, ?string $csrf ): never {
+		$preview  = null === $csrf;
+		$status   = self::field( $project, 'status' );
 		$approval = self::approval_for_current_revision( $project );
 		$proofs   = self::current_proofs( $project );
 		$sel_map  = self::selection_map( $project );
@@ -1013,10 +1039,24 @@ final class Portal {
 		sort( $selected_ids );
 		$price = self::price_for( $project, $selected_ids );
 
-		self::page_open( $studio, (string) $project->title );
+		self::page_open( $studio, self::field( $project, 'title' ) );
 		echo '<h1>' . esc_html( $studio ) . '</h1>';
-		echo '<p><strong>' . esc_html( (string) $project->title ) . '</strong></p>';
-		self::render_notice();
+		echo '<p><strong>' . esc_html( self::field( $project, 'title' ) ) . '</strong></p>';
+		if ( $preview ) {
+			$currency = self::field( $project, 'currency' );
+			echo '<aside class="ap-gallery-preview"><strong>' . esc_html__( 'Preview Mode — Read-Only', 'aperture-core' ) . '</strong>';
+			echo '<a href="' . esc_url( admin_url( 'admin.php?page=aperture-projects&project_id=' . self::field( $project, 'id' ) . '&tab=proofs' ) ) . '">' . esc_html__( 'Back to project', 'aperture-core' ) . '</a></aside>';
+			echo '<p>' . sprintf(
+				/* translators: 1: base price, 2: included photo count, 3: additional price per photo, 4: selection total. */
+				esc_html__( 'Base price %1$s · Photos included %2$d · Each additional photo %3$s · Current total %4$s', 'aperture-core' ),
+				esc_html( self::format_money( (int) self::field( $project, 'base_price_cents' ), $currency ) ),
+				(int) self::field( $project, 'included_count' ),
+				esc_html( self::format_money( (int) self::field( $project, 'extra_price_cents' ), $currency ) ),
+				esc_html( self::format_money( $price['total_cents'], $currency ) )
+			) . '</p>';
+		} else {
+			self::render_notice();
+		}
 
 		if ( null !== $approval ) {
 			echo '<section aria-label="' . esc_attr__( 'Approval', 'aperture-core' ) . '">';
@@ -1033,16 +1073,16 @@ final class Portal {
 
 		if ( in_array( $status, array( 'approved', 'released' ), true ) ) {
 			echo '<p>' . esc_html__( 'Use the separate delivery link from the studio to download your finished photos.', 'aperture-core' ) . '</p>';
-		} elseif ( 'proofing' !== $status ) {
+		} elseif ( ! $preview && 'proofing' !== $status ) {
 			echo '<p>' . esc_html__( 'This gallery is not open yet. If you were expecting access, contact the studio for help.', 'aperture-core' ) . '</p>';
-			self::render_logout_form( $context['csrf'] );
+			self::render_logout_form( $csrf );
 			self::page_close();
 		}
 
 		// Gallery (read-only once approved).
-		$editable = 'proofing' === $status && null === $approval;
+		$editable = ! $preview && 'proofing' === $status && null === $approval;
 		echo '<section aria-label="' . esc_attr__( 'Gallery', 'aperture-core' ) . '">';
-		echo '<h2>' . sprintf( /* translators: %d: Proofing round number. */ esc_html__( 'Gallery — Round %d', 'aperture-core' ), (int) $project->proofing_revision ) . '</h2>';
+		echo '<h2>' . sprintf( /* translators: %d: Proofing round number. */ esc_html__( 'Gallery — Round %d', 'aperture-core' ), (int) self::field( $project, 'proofing_revision' ) ) . '</h2>';
 		if ( array() === $proofs ) {
 			echo '<p>' . esc_html__( 'No proofs have been added yet.', 'aperture-core' ) . '</p>';
 		}
@@ -1051,7 +1091,7 @@ final class Portal {
 			$sel      = $sel_map[ $asset_id ] ?? null;
 			$is_sel   = null !== $sel && 1 === (int) $sel->is_selected;
 			$comment  = null !== $sel ? (string) ( $sel->client_comment ?? '' ) : '';
-			$img_url  = add_query_arg(
+			$img_url  = $preview ? Admin::preview_url( (int) self::field( $project, 'id' ), $asset_id ) : add_query_arg(
 				array(
 					'aperture'          => 'portal',
 					'aperture_action'   => 'proof',
@@ -1068,7 +1108,7 @@ final class Portal {
 
 			if ( $editable ) {
 				echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
-				self::csrf_field( $context['csrf'] );
+				self::csrf_field( $csrf );
 				echo '<input type="hidden" name="aperture_action" value="select">';
 				echo '<input type="hidden" name="project_id" value="' . esc_attr( self::field( $project, 'id' ) ) . '">';
 				echo '<input type="hidden" name="proofing_revision" value="' . esc_attr( self::field( $project, 'proofing_revision' ) ) . '">';
@@ -1092,7 +1132,7 @@ final class Portal {
 				/* translators: 1: Saved selection count, 2: Total price. */
 				esc_html__( 'Saved selections: %1$s · Total: %2$s', 'aperture-core' ),
 				'<strong>' . (int) $price['count'] . '</strong>',
-				'<strong>' . esc_html( self::format_money( $price['total_cents'], (string) $project->currency ) ) . '</strong>'
+				'<strong>' . esc_html( self::format_money( $price['total_cents'], self::field( $project, 'currency' ) ) ) . '</strong>'
 			) . '</p>';
 			if ( array() === $selected_ids ) {
 				echo '<p>' . esc_html__( 'Select at least one photo before confirming approval.', 'aperture-core' ) . '</p>';
@@ -1105,7 +1145,7 @@ final class Portal {
 				}
 				echo '</ul>';
 				echo '<form method="post" action="' . esc_url( self::portal_url() ) . '">';
-				self::csrf_field( $context['csrf'] );
+				self::csrf_field( $csrf );
 				echo '<input type="hidden" name="aperture_action" value="approve">';
 				echo '<input type="hidden" name="project_id" value="' . esc_attr( self::field( $project, 'id' ) ) . '">';
 				echo '<input type="hidden" name="proofing_revision" value="' . esc_attr( self::field( $project, 'proofing_revision' ) ) . '">';
@@ -1116,7 +1156,9 @@ final class Portal {
 			echo '</section>';
 		}
 
-		self::render_logout_form( $context['csrf'] );
+		if ( ! $preview ) {
+			self::render_logout_form( $csrf );
+		}
 		self::page_close();
 	}
 

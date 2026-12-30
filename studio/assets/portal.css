@@ -22,3 +22,17 @@ figure {
 	outline: 3px solid #2271b1;
 	outline-offset: 2px;
 }
+
+.ap-gallery-preview {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: .5rem 1rem;
+	padding: .75rem 1rem;
+	background: #eef6fc;
+	border-left: .25rem solid #2271b1;
+}
+
+.ap-gallery-preview a {
+	color: #135e96;
+}

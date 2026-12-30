@@ -36,6 +36,8 @@ final class Admin {
 
 		add_action( 'admin_post_aperture_admin_preview', array( self::class, 'admin_preview' ) );
 		add_action( 'admin_post_nopriv_aperture_admin_preview', array( self::class, 'admin_preview' ) );
+		add_action( 'admin_post_aperture_gallery_preview', array( Portal::class, 'gallery_preview' ) );
+		add_action( 'admin_post_nopriv_aperture_gallery_preview', array( Portal::class, 'gallery_preview' ) );
 
 		$actions = array(
 			'aperture_claim_owner'         => array( self::class, 'handle_claim_owner' ),
@@ -48,6 +50,7 @@ final class Admin {
 			'aperture_update_assignment'   => array( self::class, 'handle_update_assignment' ),
 			'aperture_upload_assets'       => array( self::class, 'handle_upload_assets' ),
 			'aperture_delete_assets'       => array( self::class, 'handle_delete_assets' ),
+			'aperture_revoke_invite'       => array( self::class, 'handle_revoke_invite' ),
 			'aperture_publish_invite'      => array( self::class, 'handle_publish_invite' ),
 			'aperture_reopen_proofing'     => array( self::class, 'handle_reopen_proofing' ),
 			'aperture_record_payment'      => array( self::class, 'handle_record_payment' ),
@@ -62,14 +65,8 @@ final class Admin {
 		}
 	}
 
-	/** Read current-round derivatives with the same authorization as project detail. */
-	public static function admin_preview(): never {
-		/**
-		 * WordPress database connection.
-		 *
-		 * @var \wpdb $wpdb
-		 */
-		global $wpdb;
+	/** Authorize private gallery and image reads against the current WordPress user. */
+	public static function require_preview_project(): object {
 		Security::require_secure_transport();
 		if ( ! is_user_logged_in() ) {
 			Security::deny( 'authentication' );
@@ -86,11 +83,30 @@ final class Admin {
 		}
 
 		$project_id = filter_input( INPUT_GET, 'project_id', FILTER_VALIDATE_INT );
-		$asset_id   = filter_input( INPUT_GET, 'asset_id', FILTER_VALIDATE_INT );
-		if ( ! is_int( $project_id ) || $project_id < 1 || ! is_int( $asset_id ) || $asset_id < 1 ) {
+		if ( ! is_int( $project_id ) || $project_id < 1 ) {
 			Security::deny( 'asset_scope_denied', 404 );
 		}
-		$project  = self::require_project( $project_id );
+		return self::require_project( $project_id );
+	}
+
+	/** Read current-round derivatives with the same authorization as project detail. */
+	public static function admin_preview(): never {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$project    = self::require_preview_project();
+		$project_id = filter_var( $project->id ?? null, FILTER_VALIDATE_INT );
+		if ( ! is_int( $project_id ) || $project_id < 1 ) {
+			Security::deny( 'asset_scope_denied', 404 );
+		}
+		$method   = Security::request_method();
+		$asset_id = filter_input( INPUT_GET, 'asset_id', FILTER_VALIDATE_INT );
+		if ( ! is_int( $asset_id ) || $asset_id < 1 ) {
+			Security::deny( 'asset_scope_denied', 404 );
+		}
 		$revision = filter_var( $project->proofing_revision ?? null, FILTER_VALIDATE_INT );
 		if ( ! is_int( $revision ) || $revision < 1 ) {
 			Security::deny( 'asset_scope_denied', 404 );
@@ -167,7 +183,7 @@ final class Admin {
 	 * @param int $project_id Project ID.
 	 * @param int $id         Asset ID.
 	 */
-	private static function preview_url( int $project_id, int $id ): string {
+	public static function preview_url( int $project_id, int $id ): string {
 		return add_query_arg(
 			array(
 				'action'     => 'aperture_admin_preview',
@@ -208,7 +224,7 @@ final class Admin {
 			'claim_owner', 'onboarding_owner' => self::can_claim(),
 			'onboarding_identity', 'onboarding_storage', 'onboarding_finish' => self::can_configure(),
 			'save_settings' => Security::can_manage_settings(),
-			'create_project', 'update_assignment', 'delete_assets', 'publish_invite', 'reopen_proofing' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
+			'create_project', 'update_assignment', 'delete_assets', 'revoke_invite', 'publish_invite', 'reopen_proofing' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
 			'record_payment', 'clear_hold' => Security::can_manage_payments() && current_user_can( Security::CAP_PROJECTS ),
 			'upload_assets' => current_user_can( Security::CAP_PROJECTS ),
 			'release_project', 'manage_release' => current_user_can( Security::CAP_PROJECTS ) && current_user_can( Security::CAP_DELIVERY ),
@@ -1381,6 +1397,12 @@ final class Admin {
 			<!-- STEP 1: PROOFS & INVITATION -->
 			<div style="background:#fff;border:1px solid #ccd0d4;padding:16px;margin-bottom:20px;">
 				<h2><?php /* translators: %d: proofing round number. */ printf( esc_html__( '1. Proofs & Client Invitation (Round %d)', 'aperture-core' ), (int) $rev ); ?></h2>
+				<p>
+					<a class="button" href="<?php echo esc_url( add_query_arg( 'project_id', $project_id, admin_url( 'admin-post.php?action=aperture_gallery_preview' ) ) ); ?>"><?php esc_html_e( 'Preview client gallery', 'aperture-core' ); ?></a>
+				</p>
+				<?php if ( $is_owner && 'archived' !== ( $project->status ?? null ) ) : ?>
+					<?php self::invitation_status( $project_id ); ?>
+				<?php endif; ?>
 				<?php if ( 'archived' !== (string) $project->status && ! $approval ) : ?>
 					<form class="ap-upload" data-max-bytes="<?php echo (int) $limits['bytes']; ?>" data-max-pixels="<?php echo (int) $limits['pixels']; ?>" method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 						<input type="hidden" name="action" value="aperture_upload_assets">
@@ -2601,6 +2623,82 @@ final class Admin {
 		}
 		wp_safe_redirect( admin_url( $url ) );
 		exit;
+	}
+
+	/**
+	 * Show invitation expiry and revocation independently of the publish action.
+	 *
+	 * @param int $project_id Owner-authorized project.
+	 */
+	private static function invitation_status( int $project_id ): void {
+		/**
+		 * WordPress database connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Display current grant expiry without fetching bearer data.
+		$invite = $wpdb->get_row( $wpdb->prepare( "SELECT id, expires_at FROM %i WHERE project_id = %d AND purpose = 'invite' AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > %s ORDER BY id DESC LIMIT 1", Schema::table( 'tokens' ), $project_id, Security::utc_now() ) );
+		?>
+		<?php if ( ! Security::statement_ok() ) : ?>
+			<p><?php esc_html_e( 'Invitation status unavailable. Refresh before making changes.', 'aperture-core' ); ?></p>
+		<?php elseif ( $invite instanceof \stdClass && is_string( $invite->id ?? null ) && is_string( $invite->expires_at ?? null ) ) : ?>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<input type="hidden" name="action" value="aperture_revoke_invite">
+				<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
+				<input type="hidden" name="invite_id" value="<?php echo esc_attr( $invite->id ); ?>">
+				<?php wp_nonce_field( 'aperture_revoke_invite_' . $project_id . '_' . $invite->id ); ?>
+				<p><strong><?php /* translators: %s: expiration time in UTC. */ printf( esc_html__( 'Invitation active until %s UTC', 'aperture-core' ), esc_html( $invite->expires_at ) ); ?></strong></p>
+				<p>
+					<button type="submit" class="button"><?php esc_html_e( 'Revoke Invitation', 'aperture-core' ); ?></button>
+					<?php esc_html_e( 'Ends proofing access on every device. Paid download links stay active.', 'aperture-core' ); ?>
+				</p>
+			</form>
+		<?php else : ?>
+			<p><?php esc_html_e( 'No active invitation.', 'aperture-core' ); ?></p>
+		<?php endif; ?>
+		<?php
+	}
+
+	/** Withdraw project invitations without changing delivery grants or proofing state. */
+	public static function handle_revoke_invite(): never {
+		self::require_action( 'revoke_invite' );
+		$project_id = Security::posted_id( 'project_id' );
+		$reviewed   = Security::posted_identifier( 'invite_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_revoke_invite_' . $project_id . '_' . $reviewed ) );
+		self::require_project( $project_id );
+		$actor   = 'user:' . get_current_user_id();
+		$subject = 'project:' . $project_id;
+		$result  = Security::transaction(
+			static function ( string $token ) use ( $project_id, $reviewed, $actor, $subject ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				if ( null === self::lock_project( $project_id ) ) {
+					return false;
+				}
+				$now = Security::utc_now();
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Lock live invitations in ID order after the project.
+				$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM %i WHERE project_id = %d AND purpose = 'invite' AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > %s ORDER BY id ASC FOR UPDATE", Schema::table( 'tokens' ), $project_id, $now ) );
+				// A stale tab must never revoke a newer invitation.
+				if ( ! Security::statement_ok() || ! $ids || end( $ids ) !== $reviewed ) {
+					return false;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Restrict the write to this locked grant set and database session.
+				$changed = $wpdb->query( $wpdb->prepare( "UPDATE %i SET revoked_at = %s WHERE project_id = %d AND purpose = 'invite' AND id <= %d AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > %s AND @ap_tx_token = %s", Schema::table( 'tokens' ), $now, $project_id, $reviewed, $now, $token ) ?? '' );
+				return count( $ids ) === $changed && Security::statement_ok()
+					&& Security::audit( $actor, 'invite.revoke', $subject, 'commit', 'invitation_revoked', $token );
+			}
+		);
+		if ( Security::COMMITTED !== $result ) {
+			$unknown = Security::UNCERTAIN === $result;
+			Security::audit( $actor, 'invite.revoke', $subject, $unknown ? 'error' : 'deny', $unknown ? 'commit_uncertain' : 'revocation_failed' );
+			self::redirect_project( $project_id, 'invite_review' );
+		}
+		self::redirect_project( $project_id, 'invite_revoked' );
 	}
 
 	/**
@@ -3842,6 +3940,8 @@ final class Admin {
 			'upload_done'          => array( 'success', __( 'Upload complete.', 'aperture-core' ) ),
 			'upload_uncertain'     => array( 'warning', __( 'Studio could not confirm every upload. Check the project files before retrying.', 'aperture-core' ) ),
 			'upload_partial'       => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
+			'invite_revoked'       => array( 'success', __( 'Invitation revoked. Existing proofing sessions can no longer access this gallery.', 'aperture-core' ) ),
+			'invite_review'        => array( 'warning', __( 'Revocation could not be confirmed. Check the current invitation before trying again.', 'aperture-core' ) ),
 			'proofing_reopened'    => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
 			'payment_conflict'     => array( 'error', __( 'The entry or hold change was refused. Review the current ledger before submitting again.', 'aperture-core' ) ),
 			'delivery_uncertain'   => array( 'error', __( 'Delivery could not be confirmed. Review the release and audit history before retrying.', 'aperture-core' ) ),
