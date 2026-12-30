@@ -114,14 +114,15 @@ final class Media {
 	 * Validate, store untouched original privately, and generate metadata-stripped derivative
 	 * (watermarked proof for 'proof', clean delivery copy for 'final').
 	 *
-	 * @param int    $project_id      Project the asset belongs to.
-	 * @param int    $revision        Proofing revision number.
-	 * @param string $kind            Asset kind: 'proof' or 'final'.
-	 * @param array  $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
-	 * @param int    $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
-	 * @param string $expected_sha256 Optional expected SHA-256 hex digest to verify against.
-	 * @param string $operation       Optional stable queue operation ID.
-	 * @param bool   $reconciled      True when returning a previous receipt.
+	 * @param int      $project_id      Project the asset belongs to.
+	 * @param int      $revision        Proofing revision number.
+	 * @param string   $kind            Asset kind: 'proof' or 'final'.
+	 * @param array    $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
+	 * @param int      $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
+	 * @param string   $expected_sha256 Optional expected SHA-256 hex digest to verify against.
+	 * @param string   $operation       Optional stable queue operation ID.
+	 * @param bool     $reconciled      True when returning a previous receipt.
+	 * @param int|null $expected_final Final shown during review, zero for an empty slot, null for legacy forms.
 	 * @return int|\WP_Error New asset ID, or an error.
 	 */
 	public static function ingest_upload(
@@ -132,7 +133,8 @@ final class Media {
 		int $parent_asset_id = 0,
 		string $expected_sha256 = '',
 		string $operation = '',
-		bool &$reconciled = false
+		bool &$reconciled = false,
+		?int $expected_final = null
 	): int|\WP_Error {
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) ) {
 			return new \WP_Error( 'bad_kind', __( 'Invalid asset category.', 'aperture-core' ) );
@@ -275,7 +277,7 @@ final class Media {
 			$id      = 0;
 			$prior   = 0;
 			$outcome = Security::transaction(
-				static function ( string $token ) use ( $project_id, $revision, $kind, $parent_asset_id, $label, $output, $orig_key, $derivative_key, $size, $sha256, $width, $height, $actor, $original, $copy, $deriv_folder, $byte_size, $operation, &$prior, &$id ): bool {
+				static function ( string $token ) use ( $project_id, $revision, $kind, $parent_asset_id, $label, $output, $orig_key, $derivative_key, $size, $sha256, $width, $height, $actor, $original, $copy, $deriv_folder, $byte_size, $operation, $expected_final, &$prior, &$id ): bool {
 					/**
 					 * WordPress connection.
 					 *
@@ -291,6 +293,26 @@ final class Media {
 						// This is the first consistent read after locking the project. A competing upload may have committed while we staged.
 						$prior = self::committed_upload( $project_id, $revision, $kind, $parent_asset_id, $operation, $sha256, $label );
 						if ( 0 !== $prior ) {
+							return false;
+						}
+					}
+					if ( null !== $expected_final ) {
+						// Check after reconciliation so retrying our own committed upload still succeeds.
+						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the latest match under the parent project lock.
+						$current = $wpdb->get_var(
+							$wpdb->prepare(
+								"SELECT COALESCE(MAX(id), 0) FROM %i WHERE project_id = %d AND proofing_revision = %d AND parent_asset_id = %d AND asset_kind = 'final'",
+								Schema::table( 'assets' ),
+								$project_id,
+								$revision,
+								$parent_asset_id
+							)
+						);
+						if ( ! Security::statement_ok() ) {
+							return false;
+						}
+						if ( (string) $expected_final !== $current ) {
+							$prior = new \WP_Error( 'final_changed' );
 							return false;
 						}
 					}

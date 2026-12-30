@@ -404,6 +404,8 @@
 
 	// One shared queue, including the separate forms on Match Finals.
 	const pending = [];
+	const finals = new Map();
+	const panel = document.querySelector( '.ap-final-batch' );
 	let active = false;
 
 	function element( tag, className, text ) {
@@ -484,6 +486,9 @@
 	}
 
 	function next() {
+		if ( ! active && ! pending.length && panel && finals.size ) {
+			reviewMatches();
+		}
 		if ( active || ! pending.length ) {
 			return;
 		}
@@ -497,6 +502,9 @@
 		data.set( 'assets[]', item.file );
 		data.set( 'response_format', 'json' );
 		data.set( 'upload_operation', item.operation );
+		if ( item.expectedFinal !== undefined ) {
+			data.set( 'expected_final_id', item.expectedFinal );
+		}
 		xhr.open( 'POST', item.form.getAttribute( 'action' ) );
 		xhr.responseType = 'json';
 		xhr.timeout = 180000;
@@ -524,7 +532,7 @@
 				} else if ( item.row.dataset.state !== 'cancelled' ) {
 					if ( result && result.status === 'failed' ) {
 						item.state( 'failed', result.message );
-						if ( result.code === 'asset_removed' ) {
+						if ( result.code === 'asset_removed' || result.code === 'final_changed' ) {
 							item.file = null;
 							item.row.querySelector( 'button' ).hidden = true;
 						}
@@ -549,6 +557,19 @@
 		names.add( image.alt.toLowerCase() );
 	} );
 
+	function bindDrop( form, choose ) {
+		form.ondragover = function ( event ) {
+			event.preventDefault();
+			form.classList.add( 'ap-over' );
+		};
+		form.ondragleave = function () { form.classList.remove( 'ap-over' ); };
+		form.ondrop = function ( event ) {
+			event.preventDefault();
+			form.classList.remove( 'ap-over' );
+			choose( event.dataTransfer.files );
+		};
+	}
+
 	document.querySelectorAll( 'form.ap-upload' ).forEach( function ( form ) {
 		const input = form.querySelector( '[type=file]' );
 		const submit = form.querySelector( '[type=submit]' );
@@ -562,7 +583,15 @@
 		input.required = false;
 		submit.disabled = true;
 
-		function add( file ) {
+		const match = form.closest( '.ap-matches tr' );
+		const proof = match && match.cells[ 0 ].querySelector( 'img' );
+		const id = form.elements.parent_asset_id && form.elements.parent_asset_id.value;
+		const target = proof && proof.alt + ' (#' + id + ')';
+		if ( proof && id ) {
+			finals.set( id, { name: proof.alt, label: target, cell: match.cells[ 1 ], form, limits, add } );
+		}
+
+		function add( file, batchList ) {
 			const row = element( 'li', '' );
 			const label = element( 'span', '', file.name );
 			const warning = element( 'small', '' );
@@ -574,9 +603,15 @@
 			button.type = 'button';
 			label.append( warning );
 			row.append( label, progress, message, button );
-			list.append( row );
+			if ( batchList ) {
+				label.append( element( 'span', 'ap-destination', ' → ' + target ) );
+			}
+			( batchList || list ).append( row );
 			function state( name, text ) {
 				row.dataset.state = name;
+				if ( batchList ) {
+					batchProgress();
+				}
 				message.textContent = text;
 				progress.hidden = ! [ 'uploading', 'processing' ].includes( name );
 				button.hidden = name === 'uploaded';
@@ -595,9 +630,17 @@
 			const operation = Array.from( crypto.getRandomValues( new Uint8Array( 8 ) ),
 				function ( byte ) { return byte.toString( 16 ).padStart( 2, '0' ); } ).join( '' );
 			const item = { form, file, operation, progress, row, warning, state };
-			ready.push( item );
+			if ( match ) {
+				// Freeze the reviewed slot for this operation, including retries.
+				item.expectedFinal = match.cells[ 1 ].dataset.assetId;
+			}
+			if ( batchList ) {
+				pending.push( item );
+			} else {
+				ready.push( item );
+				submit.disabled = false;
+			}
 			state( 'queued', 'Queued' );
-			submit.disabled = false;
 			button.onclick = function () {
 				if ( item.xhr ) {
 					item.xhr.abort();
@@ -619,20 +662,11 @@
 				hint.textContent = 'Choose one final per proof. Cancel any queued choice first. ' + limits;
 				return;
 			}
-			Array.from( files ).forEach( add );
+			Array.from( files ).forEach( ( file ) => add( file ) );
 			input.value = '';
 		}
 		input.onchange = function () { choose( input.files ); };
-		form.ondragover = function ( event ) {
-			event.preventDefault();
-			form.classList.add( 'ap-over' );
-		};
-		form.ondragleave = function () { form.classList.remove( 'ap-over' ); };
-		form.ondrop = function ( event ) {
-			event.preventDefault();
-			form.classList.remove( 'ap-over' );
-			choose( event.dataTransfer.files );
-		};
+		bindDrop( form, choose );
 		form.addEventListener( 'submit', function ( event ) {
 			event.preventDefault();
 			pending.push( ...ready.splice( 0 ) );
@@ -640,6 +674,132 @@
 			next();
 		} );
 	} );
+
+	// Match only approved rows rendered by the server. Names suggest a pairing,
+	// never authority. The chosen row supplies the proof ID and scoped nonce.
+	if ( ! panel || ! finals.size ) {
+		return;
+	}
+	const picker = panel.querySelector( 'input' );
+	const review = panel.querySelector( '.ap-review' );
+	const results = panel.querySelector( '.ap-batch-progress' );
+	const start = panel.querySelector( '.ap-batch-footer button' );
+	const summary = panel.querySelector( '[role=status]' );
+	const choices = document.createElement( 'select' );
+	const entries = new Set();
+	const byName = new Map();
+	const first = finals.values().next().value;
+	const maxBytes = Number( first.form.dataset.maxBytes );
+
+	function batchProgress() {
+		const total = results.children.length;
+		const uploaded = results.querySelectorAll( '[data-state=uploaded]' ).length;
+		const attention = results.querySelectorAll( '[data-state=failed], [data-state=uncertain], [data-state=cancelled]' ).length;
+		const progress = panel.querySelector( '.ap-batch-status' );
+		const report = uploaded + ' of ' + total + ' uploaded' +
+			( attention ? ' · ' + attention + ( attention === 1 ? ' needs attention' : ' need attention' ) : '' );
+		if ( progress.textContent !== report ) {
+			progress.textContent = report;
+		}
+	}
+
+	function stem( name ) {
+		const dot = name.lastIndexOf( '.' );
+		return ( dot > 0 ? name.slice( 0, dot ) : name ).normalize( 'NFC' ).toLowerCase();
+	}
+
+	choices.add( new Option( 'Choose approved proof…', '' ) );
+	finals.forEach( function ( proof, id ) {
+		const key = stem( proof.name );
+		// A duplicate stem remains ambiguous even if one proof already has a final.
+		byName.set( key, byName.has( key ) ? null : id );
+		choices.add( new Option( proof.label, id ) );
+	} );
+
+	function reviewMatches() {
+		const counts = new Map();
+		for ( const entry of entries ) {
+			const id = entry.select.value;
+			counts.set( id, ( counts.get( id ) || 0 ) + 1 );
+		}
+		let ready = 0;
+		for ( const entry of entries ) {
+			const id = entry.select.value;
+			const proof = finals.get( id );
+			entry.ready = false;
+			if ( ! proof ) {
+				entry.note.textContent = entry.reason;
+			} else if ( counts.get( id ) > 1 ) {
+				entry.note.textContent = 'Multiple files for this proof. Reassign or skip one.';
+			} else {
+				entry.ready = true;
+				ready++;
+				entry.note.textContent = proof.cell.dataset.assetId === '0' ? 'Ready' : 'Replaces ' + proof.cell.textContent.trim();
+			}
+			entry.row.dataset.state = entry.ready ? 'ready' : 'review';
+		}
+		start.disabled = ! ready || active || pending.length > 0;
+		summary.textContent = entries.size ? ready + ' ready · ' + ( entries.size - ready ) + ( entries.size - ready === 1 ? ' needs review' : ' need review' ) : '';
+	}
+
+	function chooseFinals( files ) {
+		for ( const file of files ) {
+			const row = element( 'li', '' );
+			const note = element( 'span', 'ap-result' );
+			const skip = element( 'button', 'button button-small', 'Skip' );
+			skip.type = 'button';
+			skip.setAttribute( 'aria-label', 'Skip ' + file.name );
+			const select = choices.cloneNode( true );
+			select.setAttribute( 'aria-label', 'Proof for ' + file.name );
+			const entry = { file, row, note, select, reason: 'No matching filename' };
+			const id = byName.get( stem( file.name ) );
+			if ( ! file.size || file.size > maxBytes ) {
+				select.disabled = true;
+				entry.reason = file.size ? 'Exceeds upload limit' : 'Empty file';
+			} else if ( id === null ) {
+				entry.reason = 'Several proofs share this name';
+			} else if ( id ) {
+				if ( finals.get( id ).cell.dataset.assetId === '0' ) {
+					select.value = id;
+				} else {
+					entry.reason = 'Already matched. Select the proof to replace its final.';
+				}
+			}
+			select.onchange = reviewMatches;
+			skip.onclick = function () {
+				row.remove();
+				entries.delete( entry );
+				reviewMatches();
+			};
+			row.append( element( 'strong', '', file.name ), select, note, skip );
+			review.append( row );
+			entries.add( entry );
+		}
+		picker.value = '';
+		reviewMatches();
+	}
+
+	start.onclick = function () {
+		const batch = Array.from( entries ).filter( ( entry ) => entry.ready );
+		const replacements = batch.filter( ( entry ) => finals.get( entry.select.value ).cell.dataset.assetId !== '0' );
+		if ( replacements.length && ! window.confirm( replacements.length === 1 ?
+			'Replace the existing final for ' + finals.get( replacements[ 0 ].select.value ).label + '?' :
+			'Replace existing finals for ' + replacements.length + ' approved proofs?' ) ) {
+			return;
+		}
+		for ( const entry of batch ) {
+			finals.get( entry.select.value ).add( entry.file, results );
+			entry.row.remove();
+			entries.delete( entry );
+		}
+		reviewMatches();
+		next();
+	};
+
+	panel.querySelector( '.ap-batch-limits' ).textContent = first.limits;
+	picker.onchange = function () { chooseFinals( picker.files ); };
+	bindDrop( panel, chooseFinals );
+	panel.hidden = false;
 } )();
 
 ( function () {
