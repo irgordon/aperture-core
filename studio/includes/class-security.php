@@ -30,6 +30,27 @@ final class Security {
 	private static ?string $correlation_id = null;
 
 	/**
+	 * Classify the release itself. Project, approval and grant checks still apply.
+	 *
+	 * @param object|null $release Latest release for the current round.
+	 */
+	public static function release_status( ?object $release ): string {
+		if ( null === $release ) {
+			return 'none';
+		}
+		if ( null !== ( $release->revoked_at ?? null ) ) {
+			return 'revoked';
+		}
+		$expiry = $release->expires_at ?? null;
+		if ( ! is_string( $expiry ) || $expiry <= self::utc_now() ) {
+			return 'expired';
+		}
+		$used  = filter_var( $release->download_count ?? null, FILTER_VALIDATE_INT );
+		$limit = filter_var( $release->max_downloads ?? null, FILTER_VALIDATE_INT );
+		return is_int( $used ) && is_int( $limit ) && $used >= 0 && $used < $limit ? 'active' : 'exhausted';
+	}
+
+	/**
 	 * Current UTC timestamp in MySQL DATETIME format.
 	 *
 	 * @return string UTC timestamp.
@@ -433,6 +454,7 @@ final class Security {
 			'invite_days'      => 14,
 			'release_days'     => 14,
 			'max_downloads'    => 5,
+			'max_zip_mb'       => 128,
 			'retention_days'   => 90,
 			'contact_revision' => 1,
 		);
