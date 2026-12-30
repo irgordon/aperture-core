@@ -4,6 +4,9 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Save each photograph independently. If one fails, Studio keeps earlier uploads and continues the batch. Check the project before retrying an upload whose outcome could not be confirmed.
+- Reject stale upload forms after proofing reopens. Finals must match a selected proof in the current approval.
+
 - Issue only one delivery link when release or restoration requests overlap. A changed final or balance during ZIP preparation requires a fresh review.
 - Protect the last download allowance across simultaneous file and ZIP requests. Reopening proofing retires previous access in the same transaction.
 

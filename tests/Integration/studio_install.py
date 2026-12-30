@@ -607,7 +607,10 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         from studio_races import release_faults
         release_faults(site, args.race_fpm, owner, owner.get(detail+'&tab=release'))
         require(bool(site.sql(expiry)), 'reopen fixture has an active release')
-    submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
+        from studio_races import upload_faults
+        upload_faults(site, args.race_fpm, owner, detail, fixture)
+    else:
+        submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
     check(site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1') == '2'
           and site.sql(expiry) == '', 'AUTH-01 owner reopens proofing and retires the previous release')
     for session in sessions.values():
@@ -985,6 +988,9 @@ foreach (array(array(0,'archives'),array(-1,'archives'),array(1,'unknown'),array
 echo 'denied';"""
             check(php(bad_scope)=='denied' and not archives.exists() and not (root/'unknown').exists(),
                   'AUTH-18 invalid project and category refused before directory creation')
+            original = site.sql("SELECT original_rel_path FROM wp_aperture_assets WHERE project_id=1 AND asset_kind='proof' LIMIT 1")
+            check((root/original).is_file() and php(r"require 'wp-load.php'; echo is_null(\ApertureCore\Media::open_private_file(1,'originals','"
+                  +original+"')) ? 'denied' : 'accepted';")=='denied', 'AUTH-18 delivery opener rejects an existing private original')
             if args.race_fpm:
                 from studio_races import dual_issue
                 r=dual_issue(site,args.race_fpm,owner,r)

@@ -1243,7 +1243,7 @@ final class Admin {
 						<input type="hidden" name="action" value="aperture_upload_assets">
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 						<input type="hidden" name="asset_kind" value="proof">
-						<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_proof_0' ); ?>
+						<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_proof_0_' . (int) $rev ); ?>
 						<p>
 							<label><strong><?php esc_html_e( 'Select Pre-Sized Proofs (JPEG/PNG/TIFF):', 'aperture-core' ); ?></strong>
 								<input type="file" name="assets[]" multiple accept=".jpg,.jpeg,.png,.tif,.tiff" required>
@@ -1396,7 +1396,7 @@ final class Admin {
 												<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 												<input type="hidden" name="asset_kind" value="final">
 												<input type="hidden" name="parent_asset_id" value="<?php echo (int) $aid_int; ?>">
-												<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_final_' . (int) $aid_int ); ?>
+												<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_final_' . (int) $aid_int . '_' . (int) $rev ); ?>
 												<input type="file" name="assets[]" accept=".jpg,.jpeg,.png,.tif,.tiff" required>
 												<button type="submit" class="button"><?php echo $matched ? esc_html__( 'Replace Final', 'aperture-core' ) : esc_html__( 'Upload Final', 'aperture-core' ); ?></button>
 											</form>
@@ -1964,11 +1964,10 @@ final class Admin {
 		$project_id = Security::posted_id( 'project_id' );
 		$kind       = Security::posted_identifier( 'asset_kind' );
 		$parent_id  = 'final' === $kind ? Security::posted_id( 'parent_asset_id' ) : 0;
-		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_upload_assets_' . $project_id . '_' . $kind . '_' . $parent_id ) );
-		$project = self::require_project( $project_id );
-
-		$uid = get_current_user_id();
-		$rev = (int) $project->proofing_revision;
+		$project    = self::require_project( $project_id );
+		$uid        = get_current_user_id();
+		$rev        = (int) $project->proofing_revision;
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_upload_assets_' . $project_id . '_' . $kind . '_' . $parent_id . '_' . $rev ) );
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) || 'archived' === (string) $project->status ) {
 			Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'deny', 'invalid_kind_or_state' );
 			self::redirect_project( $project_id, 'err_invalid' );
@@ -2013,24 +2012,25 @@ final class Admin {
 			if ( (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE ) === UPLOAD_ERR_NO_FILE ) {
 				continue;
 			}
-			$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id );
+			try {
+				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id );
+			} catch ( \Throwable ) {
+				$result = new \WP_Error( 'ingest_failed' );
+			}
 			if ( is_wp_error( $result ) ) {
-				$fail_codes[] = $result->get_error_code();
+				$reason       = (string) $result->get_error_code();
+				$fail_codes[] = $reason;
+				Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'commit_uncertain' === $reason ? 'error' : 'deny', $reason );
 			} else {
 				++$ok_count;
 			}
 		}
 
-		Security::audit(
-			'user:' . $uid,
-			'asset.upload',
-			'project:' . $project_id,
-			$ok_count > 0 ? 'commit' : 'deny',
-			$kind . '_ok_' . $ok_count . '_fail_' . count( $fail_codes )
-		);
-
 		$code = array() === $fail_codes ? 'upload_done' : ( $ok_count > 0 ? 'upload_partial' : 'err_upload_failed' );
-		$url  = 'admin.php?page=aperture-projects&project_id=' . $project_id
+		if ( in_array( 'commit_uncertain', $fail_codes, true ) ) {
+			$code = 'upload_uncertain';
+		}
+		$url = 'admin.php?page=aperture-projects&project_id=' . $project_id
 			. '&msg=' . $code . '&ok=' . $ok_count . '&fail=' . count( $fail_codes );
 		if ( 'final' === $kind ) {
 			$url .= '&tab=finals';
@@ -3232,6 +3232,7 @@ final class Admin {
 			'project_created'      => array( 'success', __( 'Project created.', 'aperture-core' ) ),
 			'assignment_updated'   => array( 'success', __( 'Assignment updated. The change applies to the next request.', 'aperture-core' ) ),
 			'upload_done'          => array( 'success', __( 'Upload complete.', 'aperture-core' ) ),
+			'upload_uncertain'     => array( 'warning', __( 'Studio could not confirm every upload. Check the project files before retrying.', 'aperture-core' ) ),
 			'upload_partial'       => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
 			'proofing_reopened'    => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
 			'payment_conflict'     => array( 'error', __( 'The entry or hold change was refused. Review the current ledger before submitting again.', 'aperture-core' ) ),

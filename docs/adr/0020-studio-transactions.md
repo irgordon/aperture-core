@@ -1,6 +1,6 @@
 # ADR 0020 · Studio transactions and cleanup
 
-P0.03 Steps 2–4 cover ownership, proof selections, approvals, financial state and delivery transactions. The original development baseline is 39b2a84. The remaining P0.03 increments stay open.
+P0.03 Steps 2–5 cover ownership, proof selections, approvals, financial state, delivery transactions and per-photo uploads. The original development baseline is 39b2a84. The remaining P0.03 increments stay open.
 
 ## Decision
 
@@ -10,7 +10,7 @@ WordPress 7.2 can reconnect and resubmit a statement when its handle disappears 
 
 - **COMMITTED** permits post-commit effects.
 - **ROLLED_BACK** ends a refused or failed unit before the caller records a denial. Never roll back a foreign transaction.
-- **UNCERTAIN** withholds success and notifications. After ending the local unit, look up the exact audit ID and request correlation on the current connection. A durable receipt warrants checking pending notifications. Absence alone cannot disprove an in-flight commit. The fixed fallback contains no SQL or request data. For later media work, retain private files until a healthy read after the old session ends establishes the unique target is absent. No file deletion is introduced here.
+- **UNCERTAIN** withholds success and notifications. After ending the local unit, look up the exact audit ID and request correlation on the current connection. A durable receipt warrants checking pending notifications. Absence alone cannot disprove an in-flight commit. The fixed fallback contains no SQL or request data. Retain private files until a healthy read behind the project lock establishes that the unique target is absent.
 
 ## Ownership
 
@@ -107,6 +107,26 @@ The serial lane and FPM lane passed the 258 existing assertions. The latter also
 A rejected transfer receipt rolled back the allowance. A failed grant insert rolled back the release and removed only its promoted ZIP. Both forced disconnects withheld the URL. Before commit, the absence check permitted cleanup. After commit, the referenced archive remained available for review.
 
 The Studio rulesets reported zero PHPCS errors, 196 warnings and 631 maximum-level PHPStan findings. No new reported finding was added against Step 3 or the original development baseline using the same file, method, identifier, message and occurrence comparison.
+
+## Step 5 · Per-photograph uploads
+
+A batch is a series of independent attempts. Bind the upload form to the project, revision, kind and parent. Validate the PHP upload, size, MIME type and dimensions before allocating private files. Create two exclusive random keys in their final directories. No additional rename is needed because Studio discovers media through committed rows. Keep the originals resolver private to ingestion. The delivery resolver still rejects originals.
+
+Copy the original and check its byte count and SHA-256. Render to the open derivative descriptor, sync both files and verify the output type and length. Check JPEG and PNG end markers because GD can report success on a short write. Keep this work outside row locks.
+
+Lock the expected project revision and recheck access and status. Proofs require a draft or proofing round with no approval. A final requires an approved or released round and a selected parent proof in that same project and revision. Verify both descriptors and sizes again under lock. Insert the asset and its success receipt in one guarded transaction. Report failures after rollback and continue the batch.
+
+On failure, remove only a canonical regular file with one link whose device and inode match the still-open descriptor. No directory cleanup is attempted. Native streams provide exclusive creation, encoder handles and sync. A filtered removal could change the verified target, so cleanup uses a checked direct unlink with a fixed diagnostic. The Studio coding rules are unchanged.
+
+On an uncertain commit, preserve both files unless a separate transaction acquires the project lock and confirms neither generated key is referenced. Prompt the owner to review the project before retrying. A terminated worker or inaccessible database may leave private files for manual reconciliation. This increment does not add a background sweeper or guarantee recovery from host power loss.
+
+### Local Step 5 evidence
+
+Both disposable WordPress 7.2 runs passed 259 integration assertions on PHP 8.4.29 and MariaDB 11.8.10. The FPM run passed 66 additional race and failure checks. The delivery opener rejected an existing private original. Workers 52711 and 52710 on connections 995 and 998 waited on the same project while the final pair was staged. Reopening won and the upload left no row, receipt or file. A proof missing from the approval could not receive a final.
+
+A corrupt JPEG between two valid uploads failed GD decode after staging. The two valid pairs and receipts remained. Rejected asset and receipt inserts preserved the previous inventory and hashes. Forced disconnects before and after commit produced a review warning. Only the persisted pair survived.
+
+PHP and JavaScript syntax passed. PHPCS reported zero errors and 184 warnings. Maximum-level PHPStan reported 628 findings. Neither comparison added reported findings against Step 4 or 39b2a84. These disposable tests do not establish production filesystem behavior, MySQL 8 compatibility or recovery from a hard process kill.
 
 ## Reversal
 

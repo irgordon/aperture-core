@@ -2,6 +2,8 @@
 
 ## Studio transaction races
 
+The multipart cases post real JPEG files to the disposable FPM pool. They compare the complete original, proof and final file inventory and hashes with the asset rows and receipt count. They cover an unselected parent, reopening during upload, GD decode failure between valid images, rejected catalog and receipt inserts, and disconnects before and after commit.
+
 The delivery cases race issuance and restoration on the project anchor. A release-row barrier tests the last slot and revocation before transfer. The harness also changes a final after two ZIPs are staged, rejects a grant and a start receipt, and drops the wpdb handle on both sides of commit. Verify the resulting archive inventory and absence of a bearer link on either uncertain path.
 
 The financial cases use two independently rendered forms for installments and repeat one form to verify replay protection. Test a second refund against a stale hold review and two full refunds against one balance. Refuse a success receipt and a grant update in turn. Check the ledger, hold, release, grants, status and redacted outcomes. Exercise ZIP access during a partial hold and immediate session denial after a full refund. Re-establish active delivery before the original proofing regression.

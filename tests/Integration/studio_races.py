@@ -1,4 +1,4 @@
-"""Optional Step 2 checks on the disposable studio_install site only."""
+"""Optional transaction checks on the disposable studio_install site only."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
@@ -86,11 +86,17 @@ if (isset($_SERVER['HTTP_X_RACE'])) {
         probe.unlink()
 
 
-def post(site, session, url, data):
+def post(site, session, url, data, files=None):
     """Send the same form, cookies and origin directly to a disposable FastCGI socket."""
     target = urlsplit(url)
     script = target.path if target.path != '/' else '/index.php'
-    body = urlencode(data).encode()
+    content_type = 'application/x-www-form-urlencoded'
+    if files:
+        request = httpx.Request('POST', url, data=data, files=files)
+        body = request.read()
+        content_type = request.headers['content-type']
+    else:
+        body = urlencode(data).encode()
     cookie = session.build_request('POST', url).headers['cookie']
     params = dict(GATEWAY_INTERFACE='CGI/1.1', SERVER_PROTOCOL='HTTP/1.1',
                   SERVER_NAME='127.0.0.1', HTTP_HOST=target.netloc, SERVER_PORT=str(site.port),
@@ -98,7 +104,7 @@ def post(site, session, url, data):
                   SCRIPT_FILENAME=str(site.root/script.lstrip('/')), SCRIPT_NAME=script,
                   DOCUMENT_ROOT=str(site.root), REQUEST_URI=target.path+'?'+target.query,
                   QUERY_STRING=target.query, REQUEST_METHOD='POST', CONTENT_LENGTH=str(len(body)),
-                  CONTENT_TYPE='application/x-www-form-urlencoded', HTTP_COOKIE=cookie,
+                  CONTENT_TYPE=content_type, HTTP_COOKIE=cookie,
                   HTTP_ORIGIN=site.base if 'action' in data else 'null',
                   HTTP_SEC_FETCH_SITE='same-origin', HTTP_X_RACE='1')
 
@@ -547,5 +553,94 @@ def release_faults(site, fpm, owner, page):
                     require(key.endswith('.zip') and archives(site)==before|{key.split('/')[-1]}
                             and int(site.sql(count))==int(rows)+1 and (site.tmp/'private'/key).is_file(),
                             'committed archive survives lost acknowledgement')
+        finally:
+            marker.unlink(missing_ok=True)
+
+
+def upload_faults(site, fpm, owner, detail, fixture):
+    """Exercise real multipart uploads and count all attempts, including empty files."""
+    from io import BytesIO
+    from PIL import Image
+
+    image = BytesIO()
+    with Image.open(fixture) as source:
+        source.thumbnail((80, 80))
+        source.save(image, 'JPEG')
+    jpeg = image.getvalue()
+    root = site.tmp/'private'
+
+    def uploaded(form, *items):
+        session, url, data = form
+        data.pop('assets[]', None)
+        return session, url, data, [('assets[]', (name, body, 'image/jpeg')) for name, body in items]
+
+    def snapshot():
+        keys = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                for category in ('originals', 'proofs', 'finals')
+                for p in (root/category).rglob('*') if p.is_file()}
+        rows = site.sql('SELECT id,original_rel_path,derivative_rel_path FROM wp_aperture_assets ORDER BY id')
+        receipts = site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE action_key='asset.upload' AND outcome='commit'")
+        return keys, rows.splitlines(), int(receipts)
+
+    def added(before, count):
+        prior, old, receipts = before
+        keys, rows, total = snapshot()
+        new = rows[len(old):]
+        paths = {key for row in new for key in row.split('\t')[1:]}
+        return (rows[:len(old)] == old and len(new) == count and total == receipts+count
+                and prior.items() <= keys.items() and len(paths) == 2*count and keys.keys()-prior.keys() == paths
+                and all(keys[key] == hashlib.sha256(jpeg).hexdigest() for key in paths if key.startswith('originals/')))
+
+    with pool(site, fpm):
+        reopen = delivery_request(owner, owner.get(detail+'&tab=selections'), 'aperture_reopen_proofing')
+        final = delivery_request(owner, owner.get(detail+'&tab=finals'), 'aperture_upload_assets')
+        before = snapshot()
+        selection = 'wp_aperture_approvals WHERE project_id=1 AND proofing_revision=1'
+        saved = site.sql('SELECT HEX(selected_asset_ids_json) FROM '+selection)
+        try:
+            site.sql("UPDATE wp_aperture_approvals SET selected_asset_ids_json='[999999]' WHERE project_id=1 AND proofing_revision=1")
+            h, _ = post(site, *uploaded(final, ('unselected.jpg', jpeg)))
+            require('err_upload_failed' in h.get('location','') and snapshot()==before,
+                    'current proof outside the approval cannot receive a final')
+        finally:
+            site.sql(f"UPDATE wp_aperture_approvals SET selected_asset_ids_json=UNHEX('{saved}') WHERE project_id=1 AND proofing_revision=1")
+
+        def staged():
+            keys = snapshot()[0].keys()-before[0].keys()
+            require(len(keys)==2 and {key.split('/')[0] for key in keys}=={'originals','finals'},
+                    'final and original staged before project lock')
+        results = overlap(site, [reopen, uploaded(final, ('stale.jpg', jpeg))], while_blocked=staged)
+        require('err_upload_failed' in results[1][0].get('location','') and snapshot()==before
+                and site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1')=='2',
+                'reopen wins and stale final leaves no files, row or success receipt')
+        proof = delivery_request(owner, owner.get(detail), 'aperture_upload_assets')
+        # A valid SOF header passes dimensions but cannot decode without a scan.
+        corrupt = jpeg[:jpeg.index(b'\xff\xda')]
+        h, _ = post(site, *uploaded(proof, ('a.jpg',jpeg), ('b.jpg',corrupt), ('c.jpg',jpeg)))
+        require('upload_partial&ok=2&fail=1' in h.get('location','') and added(before, 2)
+                and site.sql("SELECT GROUP_CONCAT(display_label ORDER BY id) FROM wp_aperture_assets WHERE project_id=1 AND proofing_revision=2")=='a.jpg,c.jpg',
+                'corrupt middle image leaves exactly two committed pairs and reports partial success')
+        require(site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE action_key='asset.upload' AND reason_code='gd_decode_failed'")=='1',
+                'GD failure after original write cleans up both staged files')
+        before = snapshot()
+        request = uploaded(proof, ('attempt.jpg',jpeg))
+        for table, predicate in [('assets','TRUE'), ('audit',"NEW.action_key='asset.upload' AND NEW.outcome='commit'")]:
+            site.sql(f"""DELIMITER //
+CREATE TRIGGER reject_upload BEFORE INSERT ON wp_aperture_{table} FOR EACH ROW
+BEGIN IF {predicate} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'; END IF; END//
+""")
+            try:
+                h, _ = post(site, *request)
+                require('err_upload_failed' in h.get('location','') and snapshot()==before,
+                        table+' rejection rolls back photograph and preserves prior files')
+            finally:
+                site.sql('DROP TRIGGER reject_upload')
+        marker = site.tmp/'commit-mode'
+        try:
+            for mode in ('before','after'):
+                marker.write_text(mode)
+                h, _ = post(site, *request)
+                require('upload_uncertain' in h.get('location','') and added(before, int(mode=='after')),
+                        mode+' COMMIT disconnect reconciles both upload keys and receipt')
         finally:
             marker.unlink(missing_ok=True)
