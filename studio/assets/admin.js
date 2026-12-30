@@ -311,8 +311,8 @@
 	'use strict';
 
 	const viewer = document.querySelector( '.ap-viewer' );
-	const links = Array.from( document.querySelectorAll( 'a.ap-preview' ) );
-	if ( ! viewer || ! links.length || typeof viewer.showModal !== 'function' ) {
+	let links;
+	if ( ! viewer || typeof viewer.showModal !== 'function' ) {
 		return;
 	}
 
@@ -359,21 +359,26 @@
 		error.hidden = false;
 	}, true );
 
-	links.forEach( function ( link, index ) {
+	document.querySelectorAll( 'a.ap-preview' ).forEach( function ( link ) {
 		link.setAttribute( 'aria-haspopup', 'dialog' );
-		link.addEventListener( 'click', function ( event ) {
-			if ( event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ) {
-				return;
-			}
-			event.preventDefault();
-			viewer.hidden = false;
-			viewer.showModal();
-			show( index );
+	} );
+	document.addEventListener( 'click', function ( event ) {
+		const link = event.target.closest( 'a.ap-preview' );
+		if ( ! link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ) {
+			return;
+		}
+		event.preventDefault();
+		// Snapshot on open so completed uploads can safely update the grid.
+		links = Array.from( document.querySelectorAll( 'a.ap-preview' ) );
+		viewer.querySelectorAll( '[data-step]' ).forEach( function ( button ) {
+			button.hidden = links.length === 1;
 		} );
+		viewer.hidden = false;
+		viewer.showModal();
+		show( links.indexOf( link ) );
 	} );
 
 	viewer.querySelectorAll( '[data-step]' ).forEach( function ( button ) {
-		button.hidden = links.length === 1;
 		button.addEventListener( 'click', function () {
 			show( current + Number( button.dataset.step ) );
 		} );
@@ -388,4 +393,237 @@
 		viewer.close();
 	} );
 	viewer.addEventListener( 'close', restore );
+} )();
+
+( function () {
+	'use strict';
+
+	if ( ! window.crypto || ! crypto.getRandomValues || ! window.XMLHttpRequest || ! window.FormData ) {
+		return;
+	}
+
+	// One shared queue, including the separate forms on Match Finals.
+	const pending = [];
+	let active = false;
+
+	function element( tag, className, text ) {
+		const node = document.createElement( tag );
+		node.className = className;
+		node.textContent = text || '';
+		return node;
+	}
+
+	function display( form, asset ) {
+		const link = element( 'a', 'ap-preview' );
+		const image = document.createElement( 'img' );
+		link.href = asset.preview_url;
+		link.setAttribute( 'aria-haspopup', 'dialog' );
+		link.dataset.comment = '';
+		image.alt = asset.label;
+		image.width = asset.width;
+		image.height = asset.height;
+		image.loading = 'lazy';
+		image.decoding = 'async';
+		image.src = link.href;
+		link.append( image );
+
+		const badge = document.querySelector( '.nav-tab-active .aperture-tab-badge' );
+		const row = form.closest( 'tr' );
+		if ( row ) {
+			const cell = row.cells[ 1 ];
+			// A delayed retry of a previous edit must not replace a newer match.
+			if ( Number( cell.dataset.assetId ) >= asset.id ) {
+				return;
+			}
+			cell.dataset.assetId = asset.id;
+			link.dataset.comment = row.querySelector( '.ap-preview' ).dataset.comment;
+			cell.replaceChildren( link, asset.label );
+			if ( badge ) {
+				const matched = document.querySelectorAll( '.ap-matches td:nth-child(2) .ap-preview' ).length;
+				badge.textContent = '(' + matched + '/' + document.querySelectorAll( '.ap-matches tbody tr' ).length + ')';
+			}
+			form.querySelector( '[type=submit]' ).textContent = 'Replace Final';
+			return;
+		}
+
+		let grid = document.querySelector( '.ap-proof-grid' );
+		if ( ! grid ) {
+			grid = element( 'div', 'ap-proof-grid' );
+			document.querySelector( '.ap-proof-empty' ).replaceWith( grid );
+		}
+		if ( grid.querySelector( '[data-asset-id="' + asset.id + '"]' ) ) {
+			return;
+		}
+		const card = element( 'article', 'ap-proof-card' );
+		card.dataset.assetId = asset.id;
+		const info = element( 'div', 'ap-proof-info' );
+		const badges = element( 'div', 'ap-proof-badges' );
+		badges.append( element( 'span', '', 'Not selected' ), element( 'span', '', 'No final matched' ) );
+		info.append( element( 'strong', '', asset.label ), element( 'span', '', 'Proof #' + asset.id +
+			' · ' + asset.width + '×' + asset.height + ' · ' + Math.round( asset.byte_size / 1024 ) + ' KB' ), badges );
+		card.append( link, info );
+		grid.append( card );
+		document.querySelector( '.ap-proof-count' ).textContent = grid.children.length;
+		if ( badge ) {
+			badge.textContent = '(' + grid.children.length + ')';
+		}
+		const invite = document.querySelector( 'input[value=aperture_publish_invite]' );
+		if ( invite ) {
+			invite.form.querySelector( '[type=submit]' ).disabled = false;
+		}
+	}
+
+	function next() {
+		if ( active || ! pending.length ) {
+			return;
+		}
+		active = true;
+		const item = pending.shift();
+		const xhr = new XMLHttpRequest();
+		item.progress.value = 0;
+		item.xhr = xhr;
+		item.state( 'uploading', 'Uploading' );
+		const data = new FormData( item.form );
+		data.set( 'assets[]', item.file );
+		data.set( 'response_format', 'json' );
+		data.set( 'upload_operation', item.operation );
+		xhr.open( 'POST', item.form.getAttribute( 'action' ) );
+		xhr.responseType = 'json';
+		xhr.timeout = 180000;
+		xhr.upload.onprogress = function ( event ) {
+			if ( event.lengthComputable ) {
+				item.progress.value = event.loaded / event.total;
+			}
+		};
+		xhr.upload.onload = function () {
+			item.progress.removeAttribute( 'value' );
+			item.state( 'processing', 'Processing' );
+		};
+		xhr.onabort = function () {
+			item.state( 'cancelled', 'Cancelled · Save unconfirmed' );
+		};
+		xhr.onloadend = function () {
+			item.xhr = null;
+			const result = xhr.response;
+			try {
+				if ( result && result.status === 'uploaded' && result.asset ) {
+					item.state( 'uploaded', result.reconciled ? 'Uploaded (verified)' : 'Uploaded' );
+					item.warning.textContent = { exact: 'Identical photo already saved', filename: 'Repeated filename' }[ result.duplicate_kind ] || '';
+					item.file = null;
+					display( item.form, result.asset );
+				} else if ( item.row.dataset.state !== 'cancelled' ) {
+					if ( result && result.status === 'failed' ) {
+						item.state( 'failed', result.message );
+					} else if ( xhr.status === 403 || xhr.status === 405 ) {
+						item.state( 'failed', 'Access denied. Refresh and check the project round.' );
+					} else if ( xhr.status === 413 ) {
+						item.state( 'failed', 'File too large for this host.' );
+					} else {
+						item.state( 'uncertain', 'Save unconfirmed' );
+					}
+				}
+			} finally {
+				active = false;
+				next();
+			}
+		};
+		xhr.send( data );
+	}
+
+	const names = new Set();
+	document.querySelectorAll( '.ap-proof-grid img, .ap-matches td:nth-child(2) img' ).forEach( function ( image ) {
+		names.add( image.alt.toLowerCase() );
+	} );
+
+	document.querySelectorAll( 'form.ap-upload' ).forEach( function ( form ) {
+		const input = form.querySelector( '[type=file]' );
+		const submit = form.querySelector( '[type=submit]' );
+		const list = element( 'ol', 'ap-queue' );
+		const bytes = Number( form.dataset.maxBytes );
+		const limits = ( bytes % 1048576 ? bytes.toLocaleString() + ' bytes' : bytes / 1048576 + ' MiB' ) + ' · ' + Number( form.dataset.maxPixels ) / 1000000 + ' MP per photo';
+		const hint = element( 'p', 'description', ( input.multiple ? 'Drop proofs here or choose files. ' : '' ) + limits );
+		const ready = [];
+		form.append( hint, list );
+		form.classList.add( 'ap-drop' );
+		input.required = false;
+		submit.disabled = true;
+
+		function add( file ) {
+			const row = element( 'li', '' );
+			const label = element( 'span', '', file.name );
+			const warning = element( 'small', '' );
+			const message = element( 'span', 'ap-result' );
+			message.setAttribute( 'role', 'status' );
+			const progress = document.createElement( 'progress' );
+			progress.setAttribute( 'aria-label', file.name );
+			const button = element( 'button', 'button button-small', 'Cancel' );
+			button.type = 'button';
+			label.append( warning );
+			row.append( label, progress, message, button );
+			list.append( row );
+			function state( name, text ) {
+				row.dataset.state = name;
+				message.textContent = text;
+				progress.hidden = ! [ 'uploading', 'processing' ].includes( name );
+				button.hidden = name === 'uploaded';
+				button.textContent = [ 'uncertain', 'cancelled' ].includes( name ) ? 'Check & Retry' :
+					( name === 'failed' ? 'Retry' : 'Cancel' );
+			}
+			if ( ! file.size || file.size > bytes ) {
+				state( 'failed', file.size ? 'Exceeds upload limit' : 'Empty file' );
+				button.hidden = true;
+				return;
+			}
+			if ( names.has( file.name.toLowerCase() ) ) {
+				warning.textContent = 'Repeated filename';
+			}
+			names.add( file.name.toLowerCase() );
+			const operation = Array.from( crypto.getRandomValues( new Uint8Array( 8 ) ),
+				function ( byte ) { return byte.toString( 16 ).padStart( 2, '0' ); } ).join( '' );
+			const item = { form, file, operation, progress, row, warning, state };
+			ready.push( item );
+			state( 'queued', 'Queued' );
+			submit.disabled = false;
+			button.onclick = function () {
+				if ( item.xhr ) {
+					item.xhr.abort();
+				} else if ( row.dataset.state === 'queued' ) {
+					const queue = ready.includes( item ) ? ready : pending;
+					queue.splice( queue.indexOf( item ), 1 );
+					state( 'cancelled', 'Cancelled' );
+					submit.disabled = ! ready.length;
+				} else if ( item.file ) {
+					state( 'queued', 'Queued' );
+					pending.push( item );
+					next();
+				}
+			};
+		}
+
+		function choose( files ) {
+			if ( ! input.multiple && ( files.length > 1 || ready.length ) ) {
+				hint.textContent = 'Choose one final per proof. Cancel any queued choice first. ' + limits;
+				return;
+			}
+			Array.from( files ).forEach( add );
+			input.value = '';
+		}
+		input.onchange = function () { choose( input.files ); };
+		form.ondragover = function ( event ) {
+			event.preventDefault();
+			form.classList.add( 'ap-over' );
+		};
+		form.ondragleave = function () { form.classList.remove( 'ap-over' ); };
+		form.ondrop = function ( event ) {
+			event.preventDefault();
+			form.classList.remove( 'ap-over' );
+			choose( event.dataTransfer.files );
+		};
+		form.addEventListener( 'submit', function ( event ) {
+			event.preventDefault();
+			pending.push( ...ready.splice( 0 ) );
+			submit.disabled = true;
+			next();
+		} );
+	} );
 } )();

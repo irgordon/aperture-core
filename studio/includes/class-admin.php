@@ -152,7 +152,22 @@ final class Admin {
 			return;
 		}
 		$comment = is_object( $selection ) ? ( $selection->client_comment ?? '' ) : '';
-		$url     = add_query_arg(
+		$url     = self::preview_url( $project_id, $id );
+		?>
+		<a class="ap-preview" href="<?php echo esc_url( $url ); ?>" data-comment="<?php echo esc_attr( is_string( $comment ) ? $comment : '' ); ?>">
+			<img loading="lazy" decoding="async" width="<?php echo (int) $width; ?>" height="<?php echo (int) $height; ?>" src="<?php echo esc_url( $url ); ?>" alt="<?php echo esc_attr( $label ); ?>">
+		</a>
+		<?php
+	}
+
+	/**
+	 * Build a private, session-authorized derivative URL.
+	 *
+	 * @param int $project_id Project ID.
+	 * @param int $id         Asset ID.
+	 */
+	private static function preview_url( int $project_id, int $id ): string {
+		return add_query_arg(
 			array(
 				'action'     => 'aperture_admin_preview',
 				'project_id' => $project_id,
@@ -160,11 +175,6 @@ final class Admin {
 			),
 			admin_url( 'admin-post.php' )
 		);
-		?>
-		<a class="ap-preview" href="<?php echo esc_url( $url ); ?>" data-comment="<?php echo esc_attr( is_string( $comment ) ? $comment : '' ); ?>">
-			<img loading="lazy" decoding="async" width="<?php echo (int) $width; ?>" height="<?php echo (int) $height; ?>" src="<?php echo esc_url( $url ); ?>" alt="<?php echo esc_attr( $label ); ?>">
-		</a>
-		<?php
 	}
 
 	/** Audit requests WordPress would otherwise reject before Studio runs. */
@@ -604,8 +614,14 @@ final class Admin {
 					</td>
 				</tr>
 				<tr>
-					<th><label for="ap_ob_max_upload"><?php esc_html_e( 'Max Upload (MB per file)', 'aperture-core' ); ?></label></th>
-					<td><input type="number" id="ap_ob_max_upload" name="max_upload_mb" min="1" max="32" value="<?php echo (int) $settings['max_upload_mb']; ?>" style="width:80px;"></td>
+					<th><label for="ap_ob_max_upload"><?php esc_html_e( 'Max Upload (MiB per file)', 'aperture-core' ); ?></label></th>
+					<td><input type="number" id="ap_ob_max_upload" name="max_upload_mb" min="1" max="64" value="<?php echo (int) $settings['max_upload_mb']; ?>" style="width:80px;"></td>
+				</tr>
+				<tr>
+					<th><label for="ap_upload_mp"><?php esc_html_e( 'Max Image Size (megapixels)', 'aperture-core' ); ?></label></th>
+					<td><input type="number" id="ap_upload_mp" name="max_upload_mp" min="1" max="64" value="<?php echo (int) ( Media::upload_limits()['pixels'] / 1000000 ); ?>">
+						<p class="description"><?php esc_html_e( 'WordPress upload and available memory limits still apply.', 'aperture-core' ); ?></p>
+					</td>
 				</tr>
 				<tr>
 					<th><label for="ap_ob_invite_days"><?php esc_html_e( 'Invitation Lifetime (days)', 'aperture-core' ); ?></label></th>
@@ -764,7 +780,8 @@ final class Admin {
 		$current                = Security::settings();
 		$next                   = $current;
 		$next['storage_root']   = $storage;
-		$next['max_upload_mb']  = self::bounded_int( isset( $_POST['max_upload_mb'] ) && is_scalar( $_POST['max_upload_mb'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_upload_mb'] ) ) : null, 1, 32, (int) $current['max_upload_mb'] );
+		$next['max_upload_mb']  = self::bounded_int( isset( $_POST['max_upload_mb'] ) && is_scalar( $_POST['max_upload_mb'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_upload_mb'] ) ) : null, 1, 64, (int) $current['max_upload_mb'] );
+		$next['max_upload_mp']  = self::bounded_int( Security::posted_identifier( 'max_upload_mp' ), 1, 64, (int) ( Media::upload_limits()['pixels'] / 1000000 ) );
 		$next['invite_days']    = self::bounded_int( isset( $_POST['invite_days'] ) && is_scalar( $_POST['invite_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['invite_days'] ) ) : null, 1, 60, (int) $current['invite_days'] );
 		$next['release_days']   = self::bounded_int( isset( $_POST['release_days'] ) && is_scalar( $_POST['release_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['release_days'] ) ) : null, 1, 90, (int) $current['release_days'] );
 		$next['max_downloads']  = self::bounded_int( isset( $_POST['max_downloads'] ) && is_scalar( $_POST['max_downloads'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_downloads'] ) ) : null, 1, 50, (int) $current['max_downloads'] );
@@ -1116,6 +1133,7 @@ final class Admin {
 		$is_owner    = Security::is_owner();
 		$can_deliver = Security::can_deliver_project( $project );
 		$rev         = (int) $project->proofing_revision;
+		$limits      = Media::upload_limits();
 
 		$client = $wpdb->get_row(
 			$wpdb->prepare(
@@ -1367,13 +1385,13 @@ final class Admin {
 			<div style="background:#fff;border:1px solid #ccd0d4;padding:16px;margin-bottom:20px;">
 				<h2><?php /* translators: %d: proofing round number. */ printf( esc_html__( '1. Proofs & Client Invitation (Round %d)', 'aperture-core' ), (int) $rev ); ?></h2>
 				<?php if ( 'archived' !== (string) $project->status && ! $approval ) : ?>
-					<form method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<form class="ap-upload" data-max-bytes="<?php echo (int) $limits['bytes']; ?>" data-max-pixels="<?php echo (int) $limits['pixels']; ?>" method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 						<input type="hidden" name="action" value="aperture_upload_assets">
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 						<input type="hidden" name="asset_kind" value="proof">
 						<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_proof_0_' . (int) $rev ); ?>
 						<p>
-							<label><strong><?php esc_html_e( 'Select Pre-Sized Proofs (JPEG/PNG/TIFF):', 'aperture-core' ); ?></strong>
+							<label><strong><?php esc_html_e( 'Select proofs (JPEG, PNG or TIFF)', 'aperture-core' ); ?></strong>
 								<input type="file" name="assets[]" multiple accept=".jpg,.jpeg,.png,.tif,.tiff" required>
 							</label>
 							<button type="submit" class="button button-primary"><?php esc_html_e( 'Upload & Watermark Proofs', 'aperture-core' ); ?></button>
@@ -1381,7 +1399,7 @@ final class Admin {
 					</form>
 				<?php endif; ?>
 
-				<p><strong><?php /* translators: %d: proofing round number. */ printf( esc_html__( 'Uploaded Proofs in Round %d:', 'aperture-core' ), (int) $rev ); ?></strong> <?php echo count( $proofs ); ?></p>
+				<p><strong><?php /* translators: %d: proofing round number. */ printf( esc_html__( 'Uploaded Proofs in Round %d:', 'aperture-core' ), (int) $rev ); ?></strong> <span class="ap-proof-count"><?php echo count( $proofs ); ?></span></p>
 
 				<?php if ( array() !== $proofs ) : ?>
 					<div class="ap-proof-grid">
@@ -1393,7 +1411,7 @@ final class Admin {
 							$comment   = is_object( $proof_sel ) ? ( $proof_sel->client_comment ?? '' ) : '';
 							$has_final = isset( $finals_by_parent[ $proof_id ] );
 							?>
-							<article class="ap-proof-card">
+							<article class="ap-proof-card" data-asset-id="<?php echo (int) $proof_id; ?>">
 								<?php self::preview_link( $project_id, $proof, $proof_sel ); ?>
 								<div class="ap-proof-info">
 									<strong><?php echo esc_html( (string) $proof->display_label ); ?></strong>
@@ -1544,7 +1562,7 @@ final class Admin {
 									</td>
 									<td>
 										<?php if ( 'archived' !== (string) $project->status ) : ?>
-											<form method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+											<form class="ap-upload" data-max-bytes="<?php echo (int) $limits['bytes']; ?>" data-max-pixels="<?php echo (int) $limits['pixels']; ?>" method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 												<input type="hidden" name="action" value="aperture_upload_assets">
 												<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 												<input type="hidden" name="asset_kind" value="final">
@@ -1866,8 +1884,14 @@ final class Admin {
 						</td>
 					</tr>
 					<tr>
-						<th><label for="ap_max_upload"><?php esc_html_e( 'Max Upload (MB per file)', 'aperture-core' ); ?></label></th>
-						<td><input type="number" id="ap_max_upload" name="max_upload_mb" min="1" max="32" value="<?php echo (int) $settings['max_upload_mb']; ?>" style="width:80px;"></td>
+						<th><label for="ap_max_upload"><?php esc_html_e( 'Max Upload (MiB per file)', 'aperture-core' ); ?></label></th>
+						<td><input type="number" id="ap_max_upload" name="max_upload_mb" min="1" max="64" value="<?php echo (int) $settings['max_upload_mb']; ?>" style="width:80px;"></td>
+					</tr>
+					<tr>
+						<th><label for="ap_upload_mp"><?php esc_html_e( 'Max Image Size (megapixels)', 'aperture-core' ); ?></label></th>
+						<td><input type="number" id="ap_upload_mp" name="max_upload_mp" min="1" max="64" value="<?php echo (int) ( Media::upload_limits()['pixels'] / 1000000 ); ?>">
+							<p class="description"><?php esc_html_e( 'WordPress upload and available memory limits still apply.', 'aperture-core' ); ?></p>
+						</td>
 					</tr>
 					<tr>
 						<th><label for="ap_invite_days"><?php esc_html_e( 'Invitation Lifetime (days)', 'aperture-core' ); ?></label></th>
@@ -1943,7 +1967,8 @@ final class Admin {
 			120
 		);
 		$next['storage_root']   = $storage;
-		$next['max_upload_mb']  = self::bounded_int( isset( $_POST['max_upload_mb'] ) && is_scalar( $_POST['max_upload_mb'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_upload_mb'] ) ) : null, 1, 32, (int) $current['max_upload_mb'] );
+		$next['max_upload_mb']  = self::bounded_int( isset( $_POST['max_upload_mb'] ) && is_scalar( $_POST['max_upload_mb'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_upload_mb'] ) ) : null, 1, 64, (int) $current['max_upload_mb'] );
+		$next['max_upload_mp']  = self::bounded_int( Security::posted_identifier( 'max_upload_mp' ), 1, 64, (int) ( Media::upload_limits()['pixels'] / 1000000 ) );
 		$next['invite_days']    = self::bounded_int( isset( $_POST['invite_days'] ) && is_scalar( $_POST['invite_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['invite_days'] ) ) : null, 1, 60, (int) $current['invite_days'] );
 		$next['release_days']   = self::bounded_int( isset( $_POST['release_days'] ) && is_scalar( $_POST['release_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['release_days'] ) ) : null, 1, 90, (int) $current['release_days'] );
 		$next['max_downloads']  = self::bounded_int( isset( $_POST['max_downloads'] ) && is_scalar( $_POST['max_downloads'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_downloads'] ) ) : null, 1, 50, (int) $current['max_downloads'] );
@@ -2108,6 +2133,99 @@ final class Admin {
 	}
 
 	/**
+	 * Keep database details and temporary paths out of queue responses.
+	 *
+	 * @param string $code Stable upload outcome.
+	 */
+	private static function upload_error( string $code ): never {
+		$message = match ( $code ) {
+			'size_limit' => __( 'Export a smaller file. This exceeds the upload limit.', 'aperture-core' ),
+			'pixel_budget' => __( 'Reduce the image dimensions to fit the studio pixel limit.', 'aperture-core' ),
+			'insufficient_memory', 'gd_canvas_failed' => __( 'This image needs more memory than available. Export a smaller copy.', 'aperture-core' ),
+			'disallowed_format', 'tiff_unsupported', 'imagick_failed', 'corrupt_image', 'gd_decode_failed' => __( 'Cannot process this image. Try a fresh JPEG or PNG export.', 'aperture-core' ),
+			'operation_conflict' => __( 'This upload ID already belongs to another file. Check the gallery before selecting a new file.', 'aperture-core' ),
+			'commit_uncertain', 'receipt_unavailable', 'ingest_failed' => __( 'Save not confirmed. Check and retry this same file.', 'aperture-core' ),
+			'invalid_kind_or_state', 'upload_rolled_back' => __( 'Upload was not saved. Check the project round and permissions.', 'aperture-core' ),
+			default => __( 'Upload failed. Check the file and the studio storage settings.', 'aperture-core' ),
+		};
+		$unknown = in_array( $code, array( 'commit_uncertain', 'receipt_unavailable', 'ingest_failed' ), true );
+		Security::send_private_nocache_headers();
+		wp_send_json(
+			array(
+				'status'            => $unknown ? 'uncertain' : 'failed',
+				'code'              => $code,
+				'message'           => $message,
+				'reconciled'        => false,
+				'duplicate_warning' => false,
+				'duplicate_kind'    => null,
+			),
+			$unknown ? 503 : ( 'operation_conflict' === $code ? 409 : 422 )
+		);
+	}
+
+	/**
+	 * Return only public-facing card fields, never storage keys or hashes.
+	 *
+	 * @param int  $project_id Authorized project.
+	 * @param int  $revision   Nonce-bound round.
+	 * @param int  $id         Committed asset ID.
+	 * @param bool $reconciled Whether the operation had already committed.
+	 */
+	private static function uploaded_card( int $project_id, int $revision, int $id, bool $reconciled ): never {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$table = Schema::table( 'assets' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Compare only earlier assets of this kind within this project's round.
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				'SELECT a.asset_kind, a.display_label, a.width, a.height, a.byte_size,
+				(SELECT MAX(IF(b.sha256_hex = a.sha256_hex, 2, 1)) FROM %i b
+				 WHERE b.project_id = a.project_id AND b.asset_kind = a.asset_kind
+				 AND b.proofing_revision = a.proofing_revision AND b.id < a.id
+				 AND (b.sha256_hex = a.sha256_hex OR b.display_label = a.display_label)) AS duplicate_rank
+				FROM %i a WHERE a.project_id = %d AND a.proofing_revision = %d AND a.id = %d',
+				$table,
+				$table,
+				$project_id,
+				$revision,
+				$id
+			)
+		);
+		if ( ! is_object( $row ) || ! is_string( $row->display_label ?? null ) ) {
+			self::upload_error( 'receipt_unavailable' );
+		}
+		$duplicate = match ( $row->duplicate_rank ?? null ) {
+			'2', 2 => 'exact',
+			'1', 1 => 'filename',
+			default => null,
+		};
+		Security::send_private_nocache_headers();
+		wp_send_json(
+			array(
+				'status'            => 'uploaded',
+				'code'              => $reconciled ? 'verified' : 'created',
+				'message'           => $reconciled ? __( 'Uploaded (verified)', 'aperture-core' ) : __( 'Uploaded', 'aperture-core' ),
+				'reconciled'        => $reconciled,
+				'duplicate_warning' => null !== $duplicate,
+				'duplicate_kind'    => $duplicate,
+				'asset'             => array(
+					'id'          => $id,
+					'label'       => $row->display_label,
+					'width'       => filter_var( $row->width ?? null, FILTER_VALIDATE_INT ),
+					'height'      => filter_var( $row->height ?? null, FILTER_VALIDATE_INT ),
+					'byte_size'   => filter_var( $row->byte_size ?? null, FILTER_VALIDATE_INT ),
+					'preview_url' => self::preview_url( $project_id, $id ),
+				),
+			),
+			$reconciled ? 200 : 201
+		);
+	}
+
+	/**
 	 * Handle upload assets.
 	 *
 	 * @return never Result.
@@ -2121,8 +2239,21 @@ final class Admin {
 		$uid        = get_current_user_id();
 		$rev        = (int) $project->proofing_revision;
 		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_upload_assets_' . $project_id . '_' . $kind . '_' . $parent_id . '_' . $rev ) );
+		$json      = 'json' === Security::posted_identifier( 'response_format' );
+		$operation = Security::posted_identifier( 'upload_operation' );
+		if ( ( $json && ! preg_match( '/\A[a-f0-9]{16}\z/', $operation ) ) || ( ! $json && '' !== $operation ) ) {
+			Security::deny( 'invalid_upload_operation' );
+		}
+		if ( $json ) {
+			// Finish one bounded attempt even when the browser stops waiting.
+			ignore_user_abort( true );
+			Security::send_private_nocache_headers();
+		}
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) || 'archived' === (string) $project->status ) {
 			Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'deny', 'invalid_kind_or_state' );
+			if ( $json ) {
+				self::upload_error( 'invalid_kind_or_state' );
+			}
 			self::redirect_project( $project_id, 'err_invalid' );
 		}
 
@@ -2144,6 +2275,9 @@ final class Admin {
 		}
 
 		$files = self::normalize_files_array( $_FILES['assets'] ?? null ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- $_FILES is not slashed by WordPress and tmp_name must never be unslashed (owner watch-out W2); entry structure is normalized here and every file is re-validated by Media::ingest_upload() via finfo before use.
+		if ( $json && 1 !== count( $files ) ) {
+			self::upload_error( 'single_file_required' );
+		}
 		if ( array() === $files ) {
 			self::redirect_project( $project_id, 'err_upload_failed' );
 		}
@@ -2156,17 +2290,21 @@ final class Admin {
 		$storage_root = Security::validate_storage_root( (string) Security::settings()['storage_root'], true );
 		if ( is_wp_error( $storage_root ) ) {
 			Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'deny', 'storage_unavailable' );
+			if ( $json ) {
+				self::upload_error( 'storage_unavailable' );
+			}
 			self::redirect_project( $project_id, 'err_upload_failed' );
 		}
 
 		$ok_count   = 0;
 		$fail_codes = array();
 		foreach ( $files as $file ) {
-			if ( (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE ) === UPLOAD_ERR_NO_FILE ) {
+			if ( ! $json && (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE ) === UPLOAD_ERR_NO_FILE ) {
 				continue;
 			}
+			$reconciled = false;
 			try {
-				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id );
+				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id, '', $operation, $reconciled );
 			} catch ( \Throwable ) {
 				$result = new \WP_Error( 'ingest_failed' );
 			}
@@ -2174,7 +2312,13 @@ final class Admin {
 				$reason       = (string) $result->get_error_code();
 				$fail_codes[] = $reason;
 				Security::audit( 'user:' . $uid, 'asset.upload', 'project:' . $project_id, 'commit_uncertain' === $reason ? 'error' : 'deny', $reason );
+				if ( $json ) {
+					self::upload_error( $reason );
+				}
 			} else {
+				if ( $json ) {
+					self::uploaded_card( $project_id, $rev, $result, $reconciled );
+				}
 				++$ok_count;
 			}
 		}

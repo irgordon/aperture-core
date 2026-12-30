@@ -73,6 +73,8 @@
 
 .aperture-summary-assign {
 	display: inline-flex;
+	flex-wrap: wrap;
+	max-width: 100%;
 	align-items: center;
 	gap: 8px;
 }
@@ -464,4 +466,41 @@
 .ap-viewer-caption p {
 	margin: 8px 0 0;
 	white-space: pre-wrap;
+}
+
+/* Progressive enhancement of the standard upload forms. */
+.ap-drop {
+	padding: 14px;
+	border: 1px dashed #8c8f94;
+	border-radius: 4px;
+	background: #f6f7f7;
+}
+.ap-drop.ap-over { border-color: #2271b1; background: #f0f6fc; }
+.ap-drop input[type=file] { max-width: 100%; margin: 6px 0; }
+.ap-drop .description { font-style: normal; }
+.ap-queue { margin: 0; max-height: 45vh; overflow-y: auto; }
+.ap-queue li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 18%) minmax(0, 30%) 110px;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 0;
+	margin: 0;
+	border-top: 1px solid #dcdcde;
+	overflow-wrap: anywhere;
+}
+.ap-queue li:first-child { margin-top: 14px; }
+.ap-queue progress { width: 100%; }
+.ap-queue .ap-result { grid-column: 3; }
+.ap-queue .button { justify-self: end; }
+.ap-queue [hidden] { display: none; }
+.ap-queue small { display: block; font-size: 12px; color: #854d0e; }
+.ap-queue [data-state=uploaded] .ap-result { color: #006635; }
+.ap-queue [data-state=failed] .ap-result,
+.ap-queue [data-state=uncertain] .ap-result { color: #b32d2e; }
+.ap-matches .ap-queue li { display: flex; flex-wrap: wrap; }
+@media (max-width: 782px) {
+	.ap-queue li { display: flex; flex-wrap: wrap; }
+	.ap-queue li > span:first-child { flex-basis: 100%; }
+	.ap-queue .button { margin-left: auto; }
 }

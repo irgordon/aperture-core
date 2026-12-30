@@ -467,6 +467,78 @@ def portal_matrix(owner, admin, fixture, php):
         denial(b.get(portal),'AUTH-09 erasure terminates verified device B','no_valid_session')
         denial(a.get(portal),'AUTH-09 erasure terminates pending device A','no_valid_session')
 
+def queue_matrix(owner, sessions, detail, second, post_url, nonce):
+    """Run against the reopened round, after the historical approval checks."""
+    from io import BytesIO
+    image = BytesIO()
+    Image.new('RGB', (90, 60), 'navy').save(image, 'JPEG')
+    jpeg = image.getvalue()
+    page = owner.get(detail+'&tab=proofs')
+    form = soup(page).xpath('//form[@class="ap-upload"]')[0]
+    check(form.get('data-max-bytes') == str(8*1024**2) and form.get('data-max-pixels') == '25000000',
+          'Queue uses the smaller host ceiling and default Studio pixel limit')
+    fields = dict(action='aperture_upload_assets', project_id='1', asset_kind='proof',
+                  response_format='json', _wpnonce=nonce(page,'upload_assets'))
+    def send(operation, content=jpeg, name='queue.jpg', session=owner, origin=site.base, **extra):
+        data = dict(fields, upload_operation=operation)
+        data.update(extra)
+        return session.post(post_url, data=data, headers={'Origin':origin},
+                            files={'assets[]':(name, content, 'image/jpeg')}, follow_redirects=False)
+    def files():
+        return {p for p in (site.tmp/'private').rglob('*') if p.is_file()}
+    before = files()
+    op = 'abcdef0123456701'
+    for role in ('other','reader','helper'):
+        denial(send(op, session=sessions[role]), 'Queue denied to '+role)
+    denial(send(op, _wpnonce=''), 'Queue missing nonce', 'nonce_invalid')
+    denial(send(op, _wpnonce=nonce(owner.get(second+'&tab=proofs'),'upload_assets')),
+           'Queue foreign nonce', 'nonce_invalid')
+    denial(send(op, origin='https://invalid.example'), 'Queue invalid origin', 'origin')
+    denial(owner.get(post_url+'?action=aperture_upload_assets&response_format=json'),
+           'Queue refuses GET', 'invalid_method', 405)
+    denial(send(op.upper()), 'Queue rejects malformed ID', 'invalid_upload_operation')
+    pos = jpeg.index(b'\xff\xc0')+5
+    def dimensions(side):
+        return jpeg[:pos]+side.to_bytes(2,'big')*2+jpeg[pos+4:]
+    plugin = site.root/'wp-content/mu-plugins/queue-memory.php'
+    plugin.write_text("<?php add_action('admin_post_aperture_upload_assets',static function(){ini_set('memory_limit','96M');},1);")
+    try:
+        for content, code in ((b'bad', 'disallowed_format'), (dimensions(6000),'pixel_budget'),
+                              (dimensions(4000),'insufficient_memory'), (jpeg+b'0'*8388608,'size_limit')):
+            response = send(op, content)
+            check(response.status_code == 422 and response.json()['code']==code and str(site.tmp) not in response.text,
+                  'Queue redacted rejection '+code)
+    finally:
+        plugin.unlink()
+    check(files()==before, 'Queue denials and budget failures leave storage intact')
+    first = send(op)
+    private_headers(first,'queue receipt')
+    asset = first.json()['asset']
+    check(first.status_code==201 and not first.json()['duplicate_warning'] and
+          owner.get(asset['preview_url']).content.startswith(b'\xff\xd8'), 'Queue persists a protected preview')
+    retry = send(op)
+    check(retry.status_code==200 and retry.json()['reconciled'] and retry.json()['asset']==asset,
+          'Lost acknowledgement returns the same card')
+    check(send(op, jpeg+b'x').status_code==409 and len(files()-before)==2,
+          'Operation cannot be rebound to different bytes')
+    for digit, content, name, kind in (('2',jpeg,'another.jpg','exact'),('3',jpeg+b'x','queue.jpg','filename')):
+        result = send(op[:-1]+digit, content, name)
+        check(result.status_code==201 and result.json()['duplicate_kind']==kind,
+              'Intentional duplicate accepted with warning '+kind)
+    if args.race_fpm:
+        from studio_races import pool, overlap
+        before = files()
+        operation = op[:-1]+'4'
+        request = (owner,post_url,dict(fields,upload_operation=operation),{'assets[]':('parallel.jpg',jpeg,'image/jpeg')})
+        with pool(site,args.race_fpm):
+            replies = overlap(site,[request, request])
+        cards = [json.loads(body) for _,body in replies]
+        check(sorted(card['reconciled'] for card in cards)==[False,True] and cards[0]['asset']==cards[1]['asset']
+              and len(files()-before)==2 and site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE "
+              f"correlation_id='{operation}' AND action_key='asset.upload' AND outcome='commit'")=='1',
+              'Concurrent queue retry commits one photo, one receipt and one pair of files')
+
+
 def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     """Exercise real admin-post and menu dispatch with separate WordPress sessions."""
     roles = {'other':'administrator', 'helper':'aperture_staff', 'reader':'subscriber', 'writer':'contributor'}
@@ -705,6 +777,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         submit(owner,owner.get(detail+'&tab=selections'),'aperture_reopen_proofing')
     check(site.sql('SELECT proofing_revision FROM wp_aperture_projects WHERE id=1') == '2'
           and site.sql(expiry) == '', 'AUTH-01 owner reopens proofing and retires the previous release')
+    queue_matrix(owner, sessions, detail, second, post_url, nonce)
     for session in sessions.values():
         session.close()
 
