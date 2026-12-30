@@ -16,6 +16,8 @@ Original supplied ZIP SHA-256 — `02c04481d687ba9462e6e51f33a557b235ca167186330
 - Review the matched finals, ZIP filenames, sizes, access period and download allowance before releasing or restoring a gallery. Studio asks for another review if the delivery changes.
 - ZIP creation now reads from disk and stores JPEGs without recompression. The default input budget is 128 MiB, adjustable from 1 to 512 MiB. When the host reports free space, Studio reserves 32 MiB of headroom.
 - Exhausted galleries show their used allowance. Extending expiry is unavailable once the client has used all downloads.
+- Preview the current proofing round from **Proofs & Invite** before sending a link. Owners and assigned staff can review watermarked proofs, pricing, selections and comments without starting a client session.
+- Owners can check the invitation expiry and revoke proofing access on all devices without issuing a replacement or interrupting paid downloads.
 
 ### Installation, authorization and transactions
 

@@ -265,7 +265,59 @@ def delivery_paths(download, page, final_id):
         target.unlink()
 
 
-def grant_matrix(invited, invite, link, proof_url):
+def gallery_preview(session, detail, role):
+    before = state()
+    url = soup(session.get(detail)).xpath('//a[contains(@href,"action=aperture_gallery_preview")]/@href')[0]
+    page = session.get(url)
+    private_headers(page,role+' gallery preview')
+    proof = soup(page).xpath('//figure/img/@src')
+    check('Preview Mode — Read-Only' in page.text and 'Fixture portrait' in page.text and 'USD 50.00' in page.text
+          and not soup(page).xpath('//form | //input | //textarea') and 'aperture_csrf' not in page.text
+          and 'aperture_session' not in page.headers.get('set-cookie','') and 'token=' not in page.text
+          and len(proof)==1 and 'action=aperture_admin_preview' in proof[0],
+          role+' gets only protected proofs and pricing without client controls or credentials')
+    key = site.sql('SELECT derivative_rel_path FROM wp_aperture_assets WHERE id=1')
+    check(session.get(proof[0]).content==(site.tmp/'private'/key).read_bytes() and state()==before,
+          role+' sees the exact watermarked proof without changing selections, approvals or tokens')
+    return page
+
+
+def revoke_invitation(owner, detail, invited, portal, invite):
+    form = owner.get(detail)
+    expiry = site.sql("SELECT expires_at FROM wp_aperture_tokens WHERE purpose='invite' AND revoked_at IS NULL")
+    check(expiry and 'Invitation active until '+expiry+' UTC' in form.text,'Invitation expiry remains visible after delivery')
+    before = state()
+    denial(submit(owner,form,'aperture_revoke_invite',{'project_id':'2'},follow=False),
+           'Invitation nonce cannot revoke another project','nonce_invalid')
+    site.sql("DELIMITER //\nCREATE TRIGGER reject_invite_receipt BEFORE INSERT ON wp_aperture_audit FOR EACH ROW "
+             "BEGIN IF NEW.action_key='invite.revoke' AND NEW.outcome='commit' THEN "
+             "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'; END IF; END//\n")
+    try:
+        refused = submit(owner,form,'aperture_revoke_invite',follow=False)
+        check('invite_review' in refused.headers.get('location','') and state()==before and invited.get(portal).status_code==200,
+              'Failed revocation receipt rolls back and retains proof access')
+    finally:
+        site.sql('DROP TRIGGER reject_invite_receipt')
+    def unaffected():
+        return site.sql("SELECT * FROM wp_aperture_tokens WHERE purpose!='invite' ORDER BY id;"
+                        "SELECT * FROM wp_aperture_releases ORDER BY id; SELECT COUNT(*) FROM wp_aperture_tokens")
+    with device() as second:
+        submit(second,second.get(invite),'continue')
+        check(bool(second.cookies.get('aperture_session')), 'Second proofing device active before revocation')
+        prior = unaffected()
+        mail = (site.tmp/'mail.jsonl').read_bytes()
+        revoked = submit(owner,form,'aperture_revoke_invite')
+        check('No active invitation.' in revoked.text and 'value="aperture_revoke_invite"' not in revoked.text
+              and prior==unaffected() and mail==(site.tmp/'mail.jsonl').read_bytes()
+              and site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE action_key='invite.revoke' AND outcome='commit'")=='1',
+              'Owner revokes only invitations with one receipt, no replacement email or allowance change')
+        for session in (invited,second):
+            denial(session.get(portal),'AUTH-08 originating invite revocation ends the session','no_valid_session')
+        denial(post_portal(second,'continue',token=httpx.URL(invite).params['token']),
+               'Revoked invitation cannot create a fresh session','invalid_grant')
+
+
+def grant_matrix(invited, invite, link, proof_url, owner, detail):
     """Keep the original invitation session open while a separate download grant is active."""
     portal = site.base+'/?aperture=portal'
     bearer = httpx.URL(link).params['token']
@@ -349,14 +401,12 @@ def grant_matrix(invited, invite, link, proof_url):
                 check(resp.status_code in (403,404) and resp.content==b'Request denied.',
                       'AUTH-05 '+scope+' rejects original key for '+kind)
         delivery_paths(download,downloads,final_id)
+        revoke_invitation(owner,detail,invited,portal,invite)
         final = submit(download,downloads,'download_file',follow=False)
         private_headers(final,'individual download')
         check(final.status_code==200 and final.headers.get('Content-Type')=='image/jpeg'
               and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='1',
-              'AUTH-12/14 valid individual download spends exactly one allowance')
-    old_id = int(invited.cookies['aperture_session'].split('.')[2])
-    site.sql(f'UPDATE wp_aperture_tokens SET revoked_at=UTC_TIMESTAMP() WHERE id={old_id}')
-    denial(invited.get(portal),'AUTH-08 originating invite revocation ends the session','no_valid_session')
+              'AUTH-12/14 existing paid session spends one allowance after invitation revocation')
     return grant_id
 
 def replacement_matrix(old):
@@ -773,10 +823,10 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         sessions[name] = session
     other, staff = sessions['other'], sessions['helper']
     actions = ('claim_owner onboarding_owner onboarding_identity onboarding_storage onboarding_finish '
-               'save_settings create_project update_assignment upload_assets delete_assets publish_invite reopen_proofing '
+               'save_settings create_project update_assignment upload_assets delete_assets publish_invite revoke_invite reopen_proofing '
                'record_payment clear_hold release_project manage_release').split()
     registered = re.findall(r"'aperture_(\w+)'\s*=> array\( self::class, 'handle_", (source/'includes/class-admin.php').read_text())
-    check(len(registered) == 16 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
+    check(len(registered) == 17 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
     projects = admin+'aperture-projects'
     detail = projects+'&project_id=1'
     screens = [projects, detail, projects+'&action=new', admin+'aperture-project-new',
@@ -807,7 +857,16 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         check(events.splitlines() == reasons, f'AUTH-23 {label} audited in order ({len(reasons)} denials)')
         check(state() == before, label+' preserves all eight business tables and Studio options')
     reasons = []
+    gallery = post_url+'?action=aperture_gallery_preview&project_id=1'
+    snapshot = start()
+    for denied in (staff,other,sessions['reader']):
+        deny(denied,gallery,'assignment_denied',method='READ')
+    deny(staff,'revoke_invite',project_id=1)
+    deny(owner,'gallery_preview','invalid_method')
+    verify(snapshot,'Read-only gallery and owner-only invitation boundaries')
     submit(owner,owner.get(detail),'aperture_update_assignment',{'assigned_staff_id':str(users['helper'])})
+    gallery_preview(staff,detail,'Assigned staff')
+    check('value="aperture_revoke_invite"' not in staff.get(detail).text,'Assigned staff cannot revoke an invitation')
     preview = staff.get(detail+'&tab=release')
     release_nonce = nonce(preview,'release_project')
     plan = soup(preview).xpath('//input[@name="plan_hash"]/@value')[0]
@@ -821,7 +880,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
             deny(sessions[name],action)
         for url in screens:
             deny(sessions[name],url,method='READ')
-        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 16 actions and six screen routes')
+        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 17 actions and six screen routes')
     for method in ('GET','HEAD'):
         prior = len(reasons)
         for action in actions:
@@ -864,7 +923,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     final_nonce = nonce(final_page,'upload_assets')
     restore = nonce(owner.get(detail+'&tab=release'),'manage_release','restore')
     snapshot = start()
-    for action in ('save_settings','create_project','update_assignment','publish_invite','reopen_proofing','record_payment','clear_hold'):
+    for action in ('save_settings','create_project','update_assignment','publish_invite','revoke_invite','reopen_proofing','record_payment','clear_hold'):
         deny(staff,action,project_id=1)
     deny(staff,'manage_release',project_id=1,release_id=1,op='restore')
     deny(owner,'manage_release',project_id=1,release_id=1,op='unknown',_wpnonce=restore)
@@ -1284,7 +1343,14 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(site.sql("SELECT COUNT(*) FROM wp_aperture_assets WHERE asset_kind='proof'")=='1','Upload and generate proof')
             path=site.sql("SELECT derivative_rel_path FROM wp_aperture_assets WHERE asset_kind='proof'")
             with Image.open(site.tmp/'private'/path) as im:check(max(im.size)==1800,'Proof derivative maximum dimension 1800px')
-            r=submit(owner,owner.get(pr+'&tab=proofs'),'aperture_publish_invite')
+            gallery_preview(owner,pr,'Owner before publishing')
+            submit(owner,owner.get(pr+'&tab=proofs'),'aperture_publish_invite')
+            earlier = owner.get(pr)
+            r=submit(owner,earlier,'aperture_publish_invite')
+            stale = submit(owner,earlier,'aperture_revoke_invite',follow=False)
+            check('invite_review' in stale.headers.get('location','') and
+                  site.sql("SELECT COUNT(*) FROM wp_aperture_tokens WHERE purpose='invite' AND revoked_at IS NULL")=='1',
+                  'Stale revoke form leaves a replacement invitation active')
             check(site.sql('SELECT status FROM wp_aperture_projects')=='proofing','Publish invitation')
             body=json.loads((site.tmp/'mail.jsonl').read_text().splitlines()[-1])['message']
             invite=re.search(r'http[^\s]+',body).group(0)
@@ -1316,6 +1382,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             check(not anon.get(proof.get('src')).headers.get('Content-Type','').startswith('image/'),'Anonymous proof denied')
             r=submit(client,r,'select',{'selected':'1','comment':'Fixture approval'})
             check(site.sql('SELECT is_selected FROM wp_aperture_selections')=='1','Client selects photo')
+            current = gallery_preview(owner,pr,'Owner during proofing')
+            check('Fixture approval' in current.text and 'Selected' in current.text,
+                  'Read-only preview includes current client comments and selections')
             csrf_matrix(client,r,['select','approve'])
             form=soup(r).xpath('//form[.//input[@value="select"]]')[0]
             payload={i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')}
@@ -1432,7 +1501,7 @@ echo wp_delete_file($stage['handle']->getPathname()) ? 'staged' : 'failed';"""
             check(site.sql('SELECT status FROM wp_aperture_projects')=='released','Gallery released')
             grant=issued_link(owner,r,pr+'&tab=release','delivery')
             check(bool(grant),'Download link produced')
-            grant_id = grant_matrix(client,invite,grant,proof.get('src'))
+            grant_id = grant_matrix(client,invite,grant,proof.get('src'),owner,pr)
             client.close()
             client = device()
             r=client.get(grant)
