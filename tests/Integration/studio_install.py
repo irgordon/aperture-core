@@ -14,6 +14,7 @@ parser=argparse.ArgumentParser(description="Disposable Studio installation and H
 parser.add_argument('--wordpress',type=Path,required=True,help='Official WordPress 7.2 ZIP')
 parser.add_argument('--db-basedir',type=Path,help='Optional MariaDB basedir')
 parser.add_argument('--unsupported-php',type=Path,help='Optional PHP 8.3 executable for negative checks only')
+parser.add_argument('--race-fpm', type=Path, help='Optional PHP-FPM executable for disposable transaction races')
 args=parser.parse_args()
 source=here.parent.parent/'studio'
 def check(condition, label):
@@ -705,6 +706,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
         # The offline fixture blocks WordPress.org. Avoid unrelated update
         # warnings sending output before the first admin-post status header.
         php("require 'wp-load.php';foreach(array('update_core','update_plugins','update_themes') as $key){set_site_transient($key,(object)array('last_checked'=>time(),'version_checked'=>get_bloginfo('version')));}")
+        if args.race_fpm:
+            from studio_races import transaction_faults
+            transaction_faults(site, php)
         with site.web():
             portal = site.base + '/?aperture=portal'
             post_url = site.base + '/wp-admin/admin-post.php'
@@ -808,6 +812,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                     }
                 });""")
             claim_page = owner.get(admin+'aperture-setup&step=1')
+            if args.race_fpm:
+                from studio_races import owner_race
+                owner_race(site, args.race_fpm, php, pw, admin, post_url)
             fixture_hook.unlink()
             claim_nonce = soup(claim_page).xpath('//input[@name="fixture_claim"]/@value')[0]
             claimed = owner.post(post_url,headers={'Origin':site.base},follow_redirects=False,
@@ -888,6 +895,9 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                                  data={**payload,'selected':'1','comment':'Header submission'},follow_redirects=False)
             check(response.status_code==302 and site.sql('SELECT client_comment FROM wp_aperture_selections')=='Header submission',
                   'AUTH-12 valid header authorizes comment with same-origin POST')
+            if args.race_fpm:
+                from studio_races import approval_races
+                approval_races(site, args.race_fpm, client, r)
             r=submit(client,r,'approve',{'confirm':'1'})
             check(site.sql('SELECT selected_count,total_price_cents FROM wp_aperture_approvals')=='1\t5000','Client approval snapshot and price')
             r=owner.get(pr+'&tab=finals')

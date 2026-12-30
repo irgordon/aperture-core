@@ -4,6 +4,9 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Prevent competing setup requests from granting Studio access to two owners. The recorded owner can repair missing Studio capabilities on reactivation.
+- Freeze proof selections at approval and send the owner notification only after the approval and its receipt commit together.
+
 - Block proofs, finals and ZIPs stored under the wrong project or media category. A mismatch between the release manifest and the final image leaves the download allowance intact.
 - Show private invitation and delivery links only when issued. Copy the link before leaving the confirmation page. Invitation email continues as before.
 - Reject missing or linked private files before spending a download. Record when a transfer starts, since a client can disconnect before it finishes.

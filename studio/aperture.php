@@ -147,12 +147,10 @@ register_activation_hook(
 			wp_die( esc_html( $schema->get_error_message() ), esc_html__( 'Aperture Core — Schema unavailable', 'aperture-core' ), array( 'back_link' => true ) );
 		}
 
-		$existing_owner = (int) get_option( 'aperture_core_owner_id', 0 );
+		Security::ensure_staff_role();
 		$activating_uid = get_current_user_id();
-		if ( 0 >= $existing_owner && 0 < $activating_uid && current_user_can( 'manage_options' ) ) {
-			Security::provision_roles_and_owner( $activating_uid );
-		} else {
-			Security::ensure_staff_role();
+		if ( 0 < $activating_uid && current_user_can( 'manage_options' ) ) {
+			Security::provision_roles_and_owner( $activating_uid, 'activation' );
 		}
 
 		if ( ! wp_next_scheduled( 'aperture_core_daily_maintenance' ) ) {

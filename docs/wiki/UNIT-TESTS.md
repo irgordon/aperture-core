@@ -1,5 +1,15 @@
 # Unit test summaries
 
+## Studio transaction races
+
+Run the disposable Studio suite with the optional PHP-FPM executable. Use a local PHP 8.4 installation and MariaDB on PATH, the WordPress 7.2 ZIP, PHP 8.3 for rejection checks and the existing Python lab environment. Omit the last option for the serial lane.
+
+```sh
+python3 tests/Integration/studio_install.py --wordpress "$WP_ZIP" --db-basedir "$MARIADB_BASE" --unsupported-php "$PHP83" --race-fpm "$PHP84_FPM"
+```
+
+The [race fixture](../../tests/Integration/studio_races.py) uses an isolated two-child pool on a private socket. A third connection holds the contested lock. Require two distinct worker PIDs and match both database connections to observed advisory or InnoDB waits. Check both autosave orderings, duplicate approval, competing claims, cache repair, failed capability and receipt writes, foreign and nested transactions and lost commit acknowledgements. Synthetic state is reset only inside the temporary site. See [ADR 0020](../adr/0020-studio-transactions.md).
+
 See the [current test record and instructions](../adr/0013-studio-patch.md#verification).
 
 See the separate [upload experiment results](../adr/0011-verification-addendum.md). The [reference evidence addendum](../adr/0014-reference-evidence-addendum.md) describes the canonical-path and service-UID checks and the isolated reference decoder. Its self-test reuses the existing single and multipage generated fixtures; it does not verify real exports or the intended host.

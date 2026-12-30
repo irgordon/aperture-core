@@ -1,5 +1,9 @@
 # PHP reference
 
+## Studio transaction boundary
+
+[Security](../../studio/includes/class-security.php) owns the transaction outcome, live connection checks, site owner lock and required receipts. [Portal](../../studio/includes/class-portal.php) shares the locked proofing project and invitation checks across autosaves and approvals. See [ADR 0020](../adr/0020-studio-transactions.md) for the order of operations.
+
 See the [current additions and changes](../adr/0010-stabilization.md#reference) and [test summaries](UNIT-TESTS.md).
 
 The [upload experiments](../adr/0011-verification-addendum.md) run separately from the plugin.

@@ -14,7 +14,7 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Unauthenticated client portal: token exchange, OTP, selections, approvals, downloads.
  *
- * @phpstan-type PortalContext array{session:\stdClass,project:\stdClass,client:\stdClass,csrf:string,purpose:string,release_id:int}
+ * @phpstan-type PortalContext array{grant_id:int,session:\stdClass,project:\stdClass,client:\stdClass,csrf:string,purpose:string,release_id:int}
  */
 final class Portal {
 
@@ -467,6 +467,7 @@ final class Portal {
 			return null;
 		}
 		return array(
+			'grant_id'   => $grant_id,
 			'csrf'       => $csrf,
 			'session'    => $session,
 			'project'    => $scope['project'],
@@ -1124,6 +1125,77 @@ final class Portal {
 	// ------------------------------------------------------------------
 
 	/**
+	 * Anchor both autosave and approval on the same current project.
+	 *
+	 * @param array $context Verified invitation context.
+	 * @phpstan-param PortalContext $context
+	 * @return \stdClass|null Current proofing project.
+	 */
+	private static function lock_proofing( array $context ): ?\stdClass {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$expected = $context['project'];
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Both approval and autosave require this project row lock.
+		$project = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d FOR UPDATE', Schema::table( 'projects' ), self::field( $expected, 'id' ) ) );
+		if ( ! Security::statement_ok() || ! $project instanceof \stdClass || 'proofing' !== self::field( $project, 'status' )
+			|| self::field( $project, 'proofing_revision' ) !== self::field( $expected, 'proofing_revision' )
+			|| self::field( $project, 'client_id' ) !== self::field( $context['client'], 'id' ) ) {
+			return null;
+		}
+		return $project;
+	}
+
+	/**
+	 * Check both grants at the end of the lock order before accepting a change.
+	 *
+	 * @param array     $context Invitation context.
+	 * @param \stdClass $project Locked project.
+	 * @phpstan-param PortalContext $context
+	 */
+	private static function lock_invitation( array $context, \stdClass $project ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verify revocation under row locks before committing.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				'SELECT * FROM %i WHERE project_id = %d AND client_id = %d AND id IN (%d, %d) ORDER BY id FOR UPDATE',
+				Schema::table( 'tokens' ),
+				self::field( $project, 'id' ),
+				self::field( $project, 'client_id' ),
+				$context['grant_id'],
+				self::field( $context['session'], 'id' )
+			)
+		);
+		if ( ! Security::statement_ok() || ! is_array( $rows ) || 2 !== count( $rows ) ) {
+			return false;
+		}
+		foreach ( $rows as $row ) {
+			if ( ! is_object( $row ) ) {
+				return false;
+			}
+			if ( self::field( $row, 'id' ) === (string) $context['grant_id'] ) {
+				if ( ! self::token_is_usable( $row, 'invite' ) ) {
+					return false;
+				}
+			} elseif ( ! self::token_is_usable( $row, 'session' )
+				|| self::field( $row, 'token_hash' ) !== self::field( $context['session'], 'token_hash' )
+				|| self::field( $row, 'csrf_hash' ) !== self::field( $context['session'], 'csrf_hash' )
+				|| ( '1' === self::field( $project, 'require_otp' ) && '1' !== self::field( $row, 'otp_verified' ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Handle select.
 	 *
 	 * @param array $context Context.
@@ -1132,55 +1204,68 @@ final class Portal {
 	 */
 	private static function handle_select( array $context ): never {
 		self::require_csrf( $context );
-		$project = $context['project'];
-
-		if ( 'proofing' !== (string) $project->status || self::approval_for_current_revision( $project ) !== null ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.select', 'project:' . (int) $project->id, 'deny', 'selections_locked' );
-			self::redirect_with_message( 'err_locked' );
-		}
-
 		$asset_id = Security::posted_id( 'asset_id' );
-
-		/**
-		 * WordPress database connection.
-		 *
-		 * @var \wpdb $wpdb
-		 */
-		global $wpdb;
-		$asset = $wpdb->get_row(
-			$wpdb->prepare(
-				'SELECT id FROM %i WHERE id = %d AND project_id = %d AND asset_kind = %s AND proofing_revision = %d',
-				Schema::table( 'assets' ),
-				$asset_id,
-				(int) $project->id,
-				'proof',
-				(int) $project->proofing_revision
-			)
-		);
-		if ( ! is_object( $asset ) ) {
-			Security::deny( 'revision_mismatch', 404 );
-		}
-
 		$selected = isset( $_POST['selected'] ) && '1' === sanitize_text_field( wp_unslash( (string) $_POST['selected'] ) ) ? 1 : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
 		$comment  = isset( $_POST['comment'] ) && is_string( $_POST['comment'] ) // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
 			? substr( sanitize_textarea_field( wp_unslash( (string) $_POST['comment'] ) ), 0, 1000 ) // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
 			: '';
 
-		$wpdb->query(
-			$wpdb->prepare(
-				'INSERT INTO %i (project_id, proofing_revision, asset_id, is_selected, client_comment, updated_at)
-             VALUES (%d, %d, %d, %d, %s, %s)
-             ON DUPLICATE KEY UPDATE is_selected = VALUES(is_selected), client_comment = VALUES(client_comment), updated_at = VALUES(updated_at)',
-				Schema::table( 'selections' ),
-				(int) $project->id,
-				(int) $project->proofing_revision,
-				$asset_id,
-				$selected,
-				$comment,
-				Security::utc_now()
-			) ?? ''
+		$id     = (int) self::field( $context['project'], 'id' );
+		$rev    = (int) self::field( $context['project'], 'proofing_revision' );
+		$client = 'client:' . self::field( $context['client'], 'id' );
+		$reason = 'selections_locked';
+		$result = Security::transaction(
+			static function ( string $token ) use ( $context, $id, $rev, $client, $asset_id, $selected, $comment, &$reason ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$project = self::lock_proofing( $context );
+				if ( null === $project ) {
+					return false;
+				}
+				$asset = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM %i WHERE id = %d AND project_id = %d AND asset_kind = 'proof' AND proofing_revision = %d FOR UPDATE", Schema::table( 'assets' ), $asset_id, $id, $rev ) );
+				if ( ! Security::statement_ok() || (string) $asset_id !== $asset ) {
+					$reason = 'revision_mismatch';
+					return false;
+				}
+				$saved = $wpdb->query(
+					$wpdb->prepare(
+						'INSERT INTO %i (project_id, proofing_revision, asset_id, is_selected, client_comment, updated_at)
+						SELECT %d, %d, %d, %d, %s, %s FROM DUAL WHERE @ap_tx_token = %s
+						ON DUPLICATE KEY UPDATE is_selected = %d, client_comment = %s, updated_at = %s',
+						Schema::table( 'selections' ),
+						$id,
+						$rev,
+						$asset_id,
+						$selected,
+						$comment,
+						Security::utc_now(),
+						$token,
+						$selected,
+						$comment,
+						Security::utc_now()
+					) ?? ''
+				);
+				// An unchanged autosave in the same second can affect zero rows.
+				if ( false === $saved || ! Security::statement_ok() ) {
+					return false;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- A cached approval check cannot close the autosave race.
+				$approval = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d AND proofing_revision = %d FOR UPDATE', Schema::table( 'approvals' ), $id, $rev ) );
+				return null === $approval && Security::statement_ok() && self::lock_invitation( $context, $project )
+					&& Security::audit( $client, 'portal.select', 'project:' . $id, 'commit', 'saved', $token );
+			}
 		);
-
+		if ( Security::COMMITTED !== $result ) {
+			if ( 'revision_mismatch' === $reason ) {
+				Security::deny( $reason, 404 );
+			}
+			Security::audit( $client, 'portal.select', 'project:' . $id, Security::UNCERTAIN === $result ? 'error' : 'deny', Security::UNCERTAIN === $result ? 'commit_uncertain' : $reason );
+			self::redirect_with_message( 'err_locked' );
+		}
 		self::redirect_with_message( 'saved' );
 	}
 
@@ -1197,116 +1282,110 @@ final class Portal {
 	 */
 	private static function handle_approve( array $context ): never {
 		self::require_csrf( $context );
-		$project = $context['project'];
-		$client  = $context['client'];
-
 		if ( ! isset( $_POST['confirm'] ) || '1' !== sanitize_text_field( wp_unslash( (string) $_POST['confirm'] ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The client portal uses a session-bound CSRF token verified before processing (Portal::require_csrf() / gate_download()); WordPress nonces do not apply to this cookie-session flow (SECURITY.md client sessions).
 			self::redirect_with_message( 'err_invalid' );
 		}
-		if ( 'proofing' !== (string) $project->status ) {
-			Security::audit( 'client:' . (int) $client->id, 'portal.approve', 'project:' . (int) $project->id, 'deny', 'not_proofing' );
-			self::redirect_with_message( 'err_locked' );
-		}
-
-		/**
-		 * WordPress database connection.
-		 *
-		 * @var \wpdb $wpdb
-		 */
-		global $wpdb;
-		$lock_name = 'aperture_approve_' . (int) $project->id;
-		$locked    = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock_name ) ) === 1;
-
-		try {
-			// Re-read the CURRENT selections under the lock so a concurrent
-			// or repeated approval produces exactly one snapshot (PR-3).
-			$existing = self::approval_for_current_revision( $project );
-			if ( null !== $existing ) {
-				self::redirect_with_message( 'already_approved' );
-			}
-
-			$rows         = $wpdb->get_results(
-				$wpdb->prepare(
-					'SELECT asset_id FROM %i WHERE project_id = %d AND proofing_revision = %d AND is_selected = 1 ORDER BY asset_id ASC',
-					Schema::table( 'selections' ),
-					(int) $project->id,
-					(int) $project->proofing_revision
-				)
-			);
-			$selected_ids = array();
-			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
-				if ( ! is_object( $row ) ) {
-					Security::deny( 'invalid_selection' );
+		$id     = (int) self::field( $context['project'], 'id' );
+		$rev    = (int) self::field( $context['project'], 'proofing_revision' );
+		$client = 'client:' . self::field( $context['client'], 'id' );
+		$reason = 'not_proofing';
+		$notice = null;
+		$result = Security::transaction(
+			static function ( string $token ) use ( $context, $id, $rev, $client, &$reason, &$notice ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$project = self::lock_proofing( $context );
+				if ( null === $project ) {
+					return false;
 				}
-				$selected_ids[] = (int) $row->asset_id;
-			}
-			if ( array() === $selected_ids ) {
-				self::redirect_with_message( 'err_no_selection' );
-			}
-
-			$price    = self::price_for( $project, $selected_ids );
-			$inserted = $wpdb->insert(
-				Schema::table( 'approvals' ),
-				array(
-					'project_id'              => (int) $project->id,
-					'proofing_revision'       => (int) $project->proofing_revision,
-					'selected_asset_ids_json' => (string) wp_json_encode( $selected_ids ),
-					'selected_count'          => $price['count'],
-					'total_price_cents'       => $price['total_cents'],
-					'currency'                => (string) $project->currency,
-					'approved_at'             => Security::utc_now(),
-				),
-				array( '%d', '%d', '%s', '%d', '%d', '%s', '%s' )
-			);
-
-			if ( 1 !== $inserted ) {
-				// The UNIQUE (project, revision) key is the backstop: a
-				// racing confirm that lost the insert race finds the
-				// winner's snapshot and reports it as its own result.
-				$winner = self::approval_for_current_revision( $project );
-				if ( null !== $winner ) {
-					self::redirect_with_message( 'already_approved' );
-				}
-				Security::audit( 'client:' . (int) $client->id, 'portal.approve', 'project:' . (int) $project->id, 'deny', 'insert_failed' );
-				self::redirect_with_message( 'err_invalid' );
-			}
-
-			$wpdb->update(
-				Schema::table( 'projects' ),
-				array(
-					'status'     => 'approved',
-					'updated_at' => Security::utc_now(),
-				),
-				array( 'id' => (int) $project->id ),
-				array( '%s', '%s' ),
-				array( '%d' )
-			);
-
-			Security::audit( 'client:' . (int) $client->id, 'portal.approve', 'project:' . (int) $project->id, 'commit', 'approved_rev_' . (int) $project->proofing_revision );
-
-			// Notify the owner (PRD workflow step 4).
-			$owner_id = Security::owner_id();
-			$owner    = $owner_id > 0 ? get_userdata( $owner_id ) : false;
-			if ( $owner instanceof \WP_User && is_email( $owner->user_email ) ) {
-				$settings = Security::settings();
-				$subject  = sprintf( /* translators: %s: Studio name. */ __( '%s — a client approved their proofs', 'aperture-core' ), (string) $settings['studio_name'] );
-				$body     = sprintf(
-					/* translators: 1: Project title, 2: Round number, 3: Approved image count, 4: Total price. */
-					__( "Project \"%1\$s\" (Round %2\$d) was approved.\n\nImages approved: %3\$d\nTotal: %4\$s\n\nSign in to match finals and release the gallery.", 'aperture-core' ),
-					(string) $project->title,
-					(int) $project->proofing_revision,
-					$price['count'],
-					self::format_money( $price['total_cents'], (string) $project->currency )
+				$rows   = $wpdb->get_results(
+					$wpdb->prepare(
+						"SELECT s.asset_id, a.id AS proof FROM %i s LEFT JOIN %i a ON a.id = s.asset_id
+						AND a.project_id = s.project_id AND a.proofing_revision = s.proofing_revision AND a.asset_kind = 'proof'
+						WHERE s.project_id = %d AND s.proofing_revision = %d AND s.is_selected = 1 ORDER BY s.id ASC FOR UPDATE",
+						Schema::table( 'selections' ),
+						Schema::table( 'assets' ),
+						$id,
+						$rev
+					)
 				);
-				wp_mail( $owner->user_email, $subject, $body );
+				$reason = 'invalid_selection';
+				if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
+					return false;
+				}
+				$ids = array();
+				foreach ( $rows as $row ) {
+					if ( ! is_object( $row ) || self::field( $row, 'asset_id' ) !== self::field( $row, 'proof' ) ) {
+						return false;
+					}
+					$ids[] = (int) self::field( $row, 'asset_id' );
+				}
+				if ( array() === $ids ) {
+					$reason = 'no_selection';
+					return false;
+				}
+				sort( $ids, SORT_NUMERIC );
+				$price    = self::price_for( $project, $ids );
+				$reason   = 'approval_conflict';
+				$inserted = $wpdb->query(
+					$wpdb->prepare(
+						'INSERT INTO %i (project_id, proofing_revision, selected_asset_ids_json, selected_count, total_price_cents, currency, approved_at)
+						SELECT %d, %d, %s, %d, %d, %s, %s FROM DUAL WHERE @ap_tx_token = %s',
+						Schema::table( 'approvals' ),
+						$id,
+						$rev,
+						wp_json_encode( $ids ),
+						$price['count'],
+						$price['total_cents'],
+						self::field( $project, 'currency' ),
+						Security::utc_now(),
+						$token
+					) ?? ''
+				);
+				if ( 1 !== $inserted || ! Security::statement_ok() ) {
+					return false;
+				}
+				$reason = 'invitation_invalid';
+				if ( ! self::lock_invitation( $context, $project ) ) {
+					return false;
+				}
+				$reason  = 'approval_write_failed';
+				$updated = $wpdb->query( $wpdb->prepare( "UPDATE %i SET status = 'approved', updated_at = %s WHERE id = %d AND proofing_revision = %d AND status = 'proofing' AND @ap_tx_token = %s", Schema::table( 'projects' ), Security::utc_now(), $id, $rev, $token ) ?? '' );
+				if ( 1 !== $updated || ! Security::statement_ok() ) {
+					return false;
+				}
+				$notice = array( $project, $price );
+				return Security::audit( $client, 'portal.approve', 'project:' . $id, 'commit', 'approved_rev_' . $rev, $token );
 			}
-
-			self::redirect_with_message( 'approved' );
-		} finally {
-			if ( $locked ) {
-				$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) ?? '' );
-			}
+		);
+		if ( Security::COMMITTED !== $result || null === $notice ) {
+			Security::audit( $client, 'portal.approve', 'project:' . $id, Security::UNCERTAIN === $result ? 'error' : 'deny', Security::UNCERTAIN === $result ? 'commit_uncertain' : $reason );
+			self::redirect_with_message( 'no_selection' === $reason ? 'err_no_selection' : 'err_locked' );
 		}
+		list( $project, $price ) = $notice;
+
+		// Notify the owner (PRD workflow step 4).
+		$owner_id = Security::owner_id();
+		$owner    = $owner_id > 0 ? get_userdata( $owner_id ) : false;
+		if ( $owner instanceof \WP_User && is_email( $owner->user_email ) ) {
+			$settings = Security::settings();
+			$subject  = sprintf( /* translators: %s: Studio name. */ __( '%s — a client approved their proofs', 'aperture-core' ), (string) $settings['studio_name'] );
+			$body     = sprintf(
+				/* translators: 1: Project title, 2: Round number, 3: Approved image count, 4: Total price. */
+				__( "Project \"%1\$s\" (Round %2\$d) was approved.\n\nImages approved: %3\$d\nTotal: %4\$s\n\nSign in to match finals and release the gallery.", 'aperture-core' ),
+				self::field( $project, 'title' ),
+				$rev,
+				$price['count'],
+				self::format_money( $price['total_cents'], self::field( $project, 'currency' ) )
+			);
+			wp_mail( $owner->user_email, $subject, $body );
+		}
+
+		self::redirect_with_message( 'approved' );
 	}
 
 	// ------------------------------------------------------------------

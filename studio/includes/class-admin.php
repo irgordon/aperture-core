@@ -564,8 +564,9 @@ final class Admin {
 			exit;
 		}
 
-		Security::provision_roles_and_owner( $target_id );
-		Security::audit( 'user:' . get_current_user_id(), 'studio.owner_designated', 'studio:1', 'commit', 'onboarding' );
+		if ( ! Security::provision_roles_and_owner( $target_id, 'onboarding' ) ) {
+			Security::deny( 'owner_claim_conflict' );
+		}
 
 		if ( get_current_user_id() === $target_id ) {
 			wp_safe_redirect( admin_url( 'admin.php?page=aperture-setup&step=2' ) );
@@ -740,8 +741,9 @@ final class Admin {
 		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_claim_owner' ) );
 
 		$uid = get_current_user_id();
-		Security::provision_roles_and_owner( $uid );
-		Security::audit( 'user:' . $uid, 'studio.owner_designated', 'studio:1', 'commit', 'initial_setup' );
+		if ( ! Security::provision_roles_and_owner( $uid, 'initial_setup' ) ) {
+			Security::deny( 'owner_claim_conflict' );
+		}
 
 		wp_safe_redirect( admin_url( 'admin.php?page=aperture-settings&msg=owner_set' ) );
 		exit;

@@ -74,24 +74,260 @@ final class Security {
 		}
 	}
 
+	public const COMMITTED   = 'committed';
+	public const ROLLED_BACK = 'rolled_back';
+	public const UNCERTAIN   = 'uncertain';
+
 	/**
-	 * Ensure the staff role exists and grant the designated owner all four capabilities.
+	 * Whether this request owns a transaction boundary.
 	 *
-	 * @param int $owner_id WordPress user ID of the designated studio owner.
+	 * @var bool
 	 */
-	public static function provision_roles_and_owner( int $owner_id ): void {
-		self::ensure_staff_role();
+	private static bool $in_transaction = false;
 
-		$user = get_userdata( $owner_id );
-		if ( ! $user instanceof \WP_User ) {
-			return;
+	/**
+	 * Receipt used to reconcile an unconfirmed commit.
+	 *
+	 * @var int
+	 */
+	private static int $receipt_id = 0;
+
+	/**
+	 * Run one non-nested unit. The callback must predicate every write on the
+	 * supplied session token, check affected rows and return without exiting.
+	 *
+	 * @param callable(string):bool $work Guarded business writes and receipt.
+	 * @throws \LogicException On nested entry.
+	 * @throws \RuntimeException Caught locally to roll back rejected work.
+	 * @return string One of COMMITTED, ROLLED_BACK or UNCERTAIN.
+	 */
+	public static function transaction( callable $work ): string {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		if ( self::$in_transaction ) {
+			throw new \LogicException( 'Nested Studio transaction.' );
 		}
-
-		foreach ( array( self::CAP_PROJECTS, self::CAP_PAYMENTS, self::CAP_DELIVERY, self::CAP_SETTINGS ) as $cap ) {
-			$user->add_cap( $cap, true );
+		self::$in_transaction = true;
+		self::$receipt_id     = 0;
+		$previous             = $wpdb->suppress_errors();
+		$started              = false;
+		$committing           = false;
+		try {
+			// Both engines reject SET TRANSACTION inside an existing transaction.
+			// START alone would implicitly commit work belonging to another plugin.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Connection identity and autocommit must come from this session.
+			$id = (int) $wpdb->get_var( 'SELECT CONNECTION_ID() WHERE @@autocommit = 1' );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Server guard against an implicit commit of another writer.
+			if ( $id < 1 || false === $wpdb->query( 'SET TRANSACTION READ WRITE' ) ) {
+				return self::ROLLED_BACK;
+			}
+			$token = bin2hex( random_bytes( 32 ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Begin the connection-local unit.
+			if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+				return self::ROLLED_BACK;
+			}
+			$started = true;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bind writes to the original connection even on wpdb replay.
+			if ( false === $wpdb->query( $wpdb->prepare( 'SET @ap_tx_token = IF(CONNECTION_ID() = %d, %s, NULL)', $id, $token ) ?? '' )
+				|| ! self::same_transaction( $id, $token )
+				|| false === $wpdb->query( 'SAVEPOINT ap_studio_guard' )
+				|| ! $work( $token ) || ! self::statement_ok()
+				|| false === $wpdb->query( 'RELEASE SAVEPOINT ap_studio_guard' )
+				|| ! self::same_transaction( $id, $token ) ) {
+				throw new \RuntimeException( 'Studio transaction refused.' );
+			}
+			$committing = true;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Commit on the verified session only.
+			if ( false === $wpdb->query( 'COMMIT' ) || ! self::statement_ok() || ! self::same_transaction( $id, $token ) ) {
+				throw new \RuntimeException( 'Commit unconfirmed.' );
+			}
+			return self::COMMITTED;
+		} catch ( \Throwable ) {
+			$message = 'Aperture: transaction outcome uncertain. Verify the business record before retrying.';
+			try {
+				if ( ! $started ) {
+					return self::ROLLED_BACK;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Roll back before emitting a denial.
+				$ended = false !== $wpdb->query( 'ROLLBACK' ) && self::statement_ok();
+				if ( $ended && ! $committing ) {
+					return self::ROLLED_BACK;
+				}
+				if ( $ended && self::$receipt_id > 0 ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Recovery must observe the durable receipt directly.
+					$receipt = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM %i WHERE id = %d AND correlation_id = %s AND outcome = 'commit'", Schema::table( 'audit' ), self::$receipt_id, self::correlation_id() ) );
+					if ( $receipt === (string) self::$receipt_id ) {
+						$message = 'Aperture: commit receipt found after connection loss. Check pending notifications.';
+					}
+				}
+			} catch ( \Throwable ) {
+				$message = 'Aperture: unable to verify transaction outcome. Review required.';
+			}
+			error_log( $message ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fixed operational warning when database logging is unreliable.
+			return self::UNCERTAIN;
+		} finally {
+			try {
+				if ( $started ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Clear the connection-local guard before reuse.
+					$wpdb->query( 'SET @ap_tx_token = NULL' );
+				}
+			} finally {
+				self::$receipt_id     = 0;
+				self::$in_transaction = false;
+				$wpdb->suppress_errors( $previous );
+			}
 		}
+	}
 
-		update_option( 'aperture_core_owner_id', $owner_id, false );
+	/**
+	 * Inspect the immediately preceding wpdb operation before another query resets it.
+	 *
+	 * @phpstan-impure
+	 */
+	public static function statement_ok(): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		return '' === $wpdb->last_error;
+	}
+
+	/**
+	 * Check the physical session on both sides of COMMIT, including replay.
+	 *
+	 * @phpstan-impure
+	 * @param int    $id    Original connection.
+	 * @param string $token Scope secret.
+	 */
+	private static function same_transaction( int $id, string $token ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Both checks require live identity and session state.
+		return '1' === $wpdb->get_var( $wpdb->prepare( 'SELECT CONNECTION_ID() = %d AND @ap_tx_token = %s', $id, $token ) );
+	}
+
+	/**
+	 * Serialize all owner entry points. Repair only the recorded owner on activation.
+	 *
+	 * @param int    $owner_id Eligible WordPress administrator.
+	 * @param string $reason   Entry point.
+	 */
+	public static function provision_roles_and_owner( int $owner_id, string $reason ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		if ( self::$in_transaction || $owner_id < 1 || ! user_can( $owner_id, 'manage_options' ) ) {
+			return false;
+		}
+		$name = 'ap_owner_' . substr( hash( 'sha256', ( defined( 'DB_NAME' ) && is_string( DB_NAME ) ? DB_NAME : '' ) . ':' . $wpdb->prefix ), 0, 40 );
+		$key  = bin2hex( random_bytes( 32 ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Serialize missing-option creation across workers.
+		$id = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT IF(GET_LOCK(%s, 5) = 1, CONNECTION_ID(), 0)', $name ) );
+		if ( $id < 1 ) {
+			return false;
+		}
+		try {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bind the claim guard to the actual lock holder.
+			if ( false === $wpdb->query( $wpdb->prepare( 'SET @ap_lock_token = IF(CONNECTION_ID() = %d AND IS_USED_LOCK(%s) = CONNECTION_ID(), %s, NULL)', $id, $name, $key ) ?? '' ) ) {
+				return false;
+			}
+			$actor  = 'user:' . get_current_user_id();
+			$result = self::transaction(
+				static function ( string $token ) use ( $owner_id, $reason, $key, $actor ): bool {
+					/**
+					 * WordPress connection.
+					 *
+					 * @var \wpdb $wpdb
+					 */
+					global $wpdb;
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Check both WordPress table engines on the locked session.
+					$engines = $wpdb->get_var(
+						$wpdb->prepare(
+							"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s) AND ENGINE = 'InnoDB' AND @ap_lock_token = %s",
+							$wpdb->options,
+							$wpdb->usermeta,
+							$key
+						)
+					);
+					if ( '2' !== $engines || ! self::statement_ok() ) {
+						return false;
+					}
+					$option = 'aperture_core_owner_id';
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- A cached owner cannot serialize concurrent claims.
+					$owner = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s FOR UPDATE', $wpdb->options, $option ) );
+					if ( ! self::statement_ok() || ( null !== $owner && '0' !== $owner && ( 'activation' !== $reason || (string) $owner_id !== $owner ) ) ) {
+						return false;
+					}
+					$new = null === $owner || '0' === $owner;
+					if ( $new ) {
+						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Recheck completion while holding the site lock.
+						$complete = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s FOR UPDATE', $wpdb->options, 'aperture_onboarding_complete' ) );
+						if ( ! self::statement_ok() || ( null !== $complete && '0' !== $complete ) ) {
+							return false;
+						}
+						$claimed = null === $owner
+							// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Cache APIs cannot conditionally claim an absent option inside the transaction.
+							? $wpdb->query( $wpdb->prepare( "INSERT INTO %i (option_name, option_value, autoload) SELECT %s, %d, 'no' FROM DUAL WHERE @ap_tx_token = %s AND @ap_lock_token = %s", $wpdb->options, $option, $owner_id, $token, $key ) ?? '' )
+							: $wpdb->query( $wpdb->prepare( "UPDATE %i SET option_value = %d WHERE option_name = %s AND option_value = '0' AND @ap_tx_token = %s AND @ap_lock_token = %s", $wpdb->options, $owner_id, $option, $token, $key ) ?? '' );
+						if ( 1 !== $claimed || ! self::statement_ok() ) {
+							return false;
+						}
+					}
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Lock current capabilities and reject duplicate metadata.
+					$meta = $wpdb->get_col( $wpdb->prepare( 'SELECT meta_value FROM %i WHERE user_id = %d AND meta_key = %s FOR UPDATE', $wpdb->usermeta, $owner_id, $wpdb->prefix . 'capabilities' ) );
+					if ( ! self::statement_ok() || 1 !== count( $meta ) || ! is_string( $meta[0] ) ) {
+						return false;
+					}
+					$caps = maybe_unserialize( $meta[0] );
+					if ( ! is_array( $caps ) ) {
+						return false;
+					}
+					$before = $caps;
+					foreach ( array( self::CAP_PROJECTS, self::CAP_PAYMENTS, self::CAP_DELIVERY, self::CAP_SETTINGS ) as $cap ) {
+						$caps[ $cap ] = true;
+					}
+					if ( $before !== $caps ) {
+						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Publish the owner and capabilities together, then invalidate user caches.
+						$changed = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET meta_value = %s WHERE user_id = %d AND meta_key = %s AND @ap_tx_token = %s AND @ap_lock_token = %s', $wpdb->usermeta, maybe_serialize( $caps ), $owner_id, $wpdb->prefix . 'capabilities', $token, $key ) ?? '' );
+						if ( 1 !== $changed || ! self::statement_ok() ) {
+							return false;
+						}
+					} elseif ( ! $new ) {
+						return true;
+					}
+					return self::audit( $actor, 'studio.owner_designated', 'studio:1', 'commit', $new ? $reason : 'owner_repaired', $token );
+				}
+			);
+			return self::COMMITTED === $result;
+		} finally {
+			try {
+				wp_cache_delete( 'alloptions', 'options' );
+				wp_cache_delete( 'notoptions', 'options' );
+				wp_cache_delete( 'aperture_core_owner_id', 'options' );
+				clean_user_cache( $owner_id );
+				if ( get_current_user_id() === $owner_id ) {
+					wp_get_current_user()->for_site();
+				}
+			} finally {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Clear the session guard before handing off.
+				$wpdb->query( 'SET @ap_lock_token = NULL' );
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the site lock on this session.
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
+			}
+		}
 	}
 
 	/**
@@ -560,11 +796,12 @@ final class Security {
 	/**
 	 * Redacted audit writer (SEC-011, SEC-012): no PII, secrets, raw inputs, or file paths.
 	 *
-	 * @param string $actor_ref   Actor reference (e.g. 'user:1', 'client:2').
-	 * @param string $action_key  Action key (e.g. 'release.manage').
-	 * @param string $subject_ref Subject reference (e.g. 'project:1').
-	 * @param string $outcome     Outcome token ('commit' or 'deny').
-	 * @param string $reason_code Reason code token.
+	 * @param string      $actor_ref   Actor reference (e.g. 'user:1', 'client:2').
+	 * @param string      $action_key  Action key (e.g. 'release.manage').
+	 * @param string      $subject_ref Subject reference (e.g. 'project:1').
+	 * @param string      $outcome     Outcome token ('commit' or 'deny').
+	 * @param string      $reason_code Reason code token.
+	 * @param string|null $token Transaction guard for required receipts.
 	 * @return bool True when the audit row was inserted.
 	 */
 	public static function audit(
@@ -572,25 +809,44 @@ final class Security {
 		string $action_key,
 		string $subject_ref,
 		string $outcome,
-		string $reason_code
+		string $reason_code,
+		?string $token = null
 	): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
 		global $wpdb;
 
-		$inserted = $wpdb->insert(
-			Schema::table( 'audit' ),
-			array(
-				'occurred_utc'   => self::utc_now(),
-				'actor_ref'      => substr( preg_replace( '/[^a-zA-Z0-9:_-]/', '', $actor_ref ) ?? 'unknown', 0, 64 ),
-				'action_key'     => substr( preg_replace( '/[^a-zA-Z0-9._-]/', '', $action_key ) ?? 'unknown', 0, 64 ),
-				'subject_ref'    => substr( preg_replace( '/[^a-zA-Z0-9:_-]/', '', $subject_ref ) ?? 'none', 0, 64 ),
-				'outcome'        => substr( preg_replace( '/[^a-z]/', '', $outcome ) ?? 'error', 0, 16 ),
-				'reason_code'    => substr( preg_replace( '/[^a-zA-Z0-9._-]/', '', $reason_code ) ?? 'unspecified', 0, 64 ),
-				'correlation_id' => self::correlation_id(),
-			),
-			array( '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
+		if ( ( null !== $token ) !== self::$in_transaction ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Receipt insert must check the session token in the same statement.
+		$inserted = $wpdb->query(
+			$wpdb->prepare(
+				'INSERT INTO %i (occurred_utc, actor_ref, action_key, subject_ref, outcome, reason_code, correlation_id)
+				SELECT %s, %s, %s, %s, %s, %s, %s FROM DUAL WHERE %d = 1 OR @ap_tx_token = %s',
+				Schema::table( 'audit' ),
+				self::utc_now(),
+				substr( preg_replace( '/[^a-zA-Z0-9:_-]/', '', $actor_ref ) ?? 'unknown', 0, 64 ),
+				substr( preg_replace( '/[^a-zA-Z0-9._-]/', '', $action_key ) ?? 'unknown', 0, 64 ),
+				substr( preg_replace( '/[^a-zA-Z0-9:_-]/', '', $subject_ref ) ?? 'none', 0, 64 ),
+				substr( preg_replace( '/[^a-z]/', '', $outcome ) ?? 'error', 0, 16 ),
+				substr( preg_replace( '/[^a-zA-Z0-9._-]/', '', $reason_code ) ?? 'unspecified', 0, 64 ),
+				self::correlation_id(),
+				(int) ( null === $token ),
+				$token ?? ''
+			) ?? ''
 		);
 
-		return 1 === $inserted;
+		if ( 1 !== $inserted || ! self::statement_ok() ) {
+			return false;
+		}
+		if ( null !== $token ) {
+			self::$receipt_id = $wpdb->insert_id;
+		}
+		return true;
 	}
 
 	/**
