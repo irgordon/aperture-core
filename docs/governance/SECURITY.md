@@ -75,7 +75,7 @@ Require the designated owner and `aperture_manage_settings` for both the form an
 | A mail scanner opens a link or a link is forwarded | Explicit exchange, session binding, expiry, limited attempts and optional code | DL-2, DL-3, AC-3 |
 | A proof reveals an original or location | Private storage, derivative allowlist, watermark and metadata removal | PR-1, PR-2 |
 | Upload consumes server resources or carries false content | Type, size, pixel, memory, chunk and checksum checks | UP-1, UP-2 |
-| A payment is forged, duplicated or reversed | Provider verification, a unique event record, balance checks and revocation | PY-1 through PY-4 |
+| A payment is forged, duplicated or reversed | Owner authorization, operation replay checks, ledger validation and revocation | PY-1 through PY-4 |
 | Old approvals or ZIPs grant new access | Revision-bound snapshots and exact release manifests | PR-3, PR-4, DL-4 |
 | A backup or export exposes credentials | Separate encryption key, redaction and secret-free exports | OP-4, OP-5 |
 
@@ -104,6 +104,8 @@ Owner-authorized publication requires explicit selection of eligible media and v
 7. Reserve a limited download allowance atomically for an expiring unpredictable lease bound to the client, session/grant, release and immutable archive. Authorized HEAD and Range requests may reuse the lease, with a 24-hour default resume window capped by release authorization and expiry. Check revocation, expiry and authorization on each request; do not use browser fingerprints or cumulative bytes as authority. Deny by default if a required record or capability cannot be verified.
 
 ## Money and secrets
+
+Studio 1.0.0 uses manual ledger entries. [ADR 0020](../adr/0020-studio-transactions.md) covers operation replay, refunds and current-ledger review. Provider controls below apply only if a future integration is separately approved.
 
 Verify each payment notification using the provider's documented method and the unmodified request where required. Validate project, obligation, transaction, amount and currency. Record the verified event durably before acknowledgment. Deduplicate by provider and event ID. Reconcile out-of-order events before applying them. An unverified checkout return cannot authorize payment. Keep payment card entry with the provider.
 

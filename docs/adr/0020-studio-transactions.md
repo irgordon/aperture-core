@@ -2,6 +2,8 @@
 
 P0.03 Steps 2–5 cover ownership, proof selections, approvals, financial state, delivery transactions and per-photo uploads. The original development baseline is 39b2a84. Step 6 records the local regression and outstanding host evidence.
 
+The [proposed schema evolution](ADR-0018.md) builds on these transaction guarantees. The [migration gates](SCHEMA_EVOLUTION_SPEC.md) require separate evidence. The results below cover Studio 1.0.0.
+
 ## Decision
 
 Keep the nine Studio tables at schema 1.0.0. Use one non-nested transaction on the WordPress connection. Reject entry when autocommit is off or a transaction characteristic cannot be set. This prevents START TRANSACTION from committing a caller's unit. No DDL, redirects, exit, mail or streaming inside the unit.

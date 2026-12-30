@@ -22,4 +22,4 @@ The form rejected a blank name, an invalid email and an invalid request token. S
 
 ## Future direction
 
-The owner requested a [guided setup](../product/ROADMAP.md#guided-studio-setup--future-phase) for a later phase. It will start with a welcome message, show the system requirements check and guide the owner through setup one step at a time. The current form stays on one screen. A future stepper must reuse the existing checks and continue to respect the saved owner and studio details.
+The owner requested a [guided setup](https://github.com/irgordon/aperture-core/blob/c1d65df31c4fe22b1113254eacbf1c8da95bf6c3/docs/product/ROADMAP.md#guided-studio-setup--future-phase) for a later phase. It will start with a welcome message, show the system requirements check and guide the owner through setup one step at a time. The current form stays on one screen. A future stepper must reuse the existing checks and continue to respect the saved owner and studio details.

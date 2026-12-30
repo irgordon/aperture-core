@@ -14,7 +14,7 @@ The owner accepted the [0.1.0 build](#candidate-identity) as the development bas
 
 Use four tables so the photographer can save a client, open a draft project, assign or remove a helper and inspect the history. Keep ownership tied to the **same WordPress account** through upgrades, deactivation and recovery.
 
-The [roadmap](../product/ROADMAP.md) sets the scope. This decision covers schema 1 in [Implementation, sections 5 and 7](../engineering/IMPLEMENTATION.md). The owner subsequently authorized implementation and focused testing. The first runtime build was verified on disposable WordPress sites. Only OP-1 has closed. [Release approval](../governance/GOVERNANCE.md) is separate.
+The [earlier roadmap](../product/ROADMAP.md) sets the scope. This decision covers schema 1 in [Implementation, sections 5 and 7](../engineering/IMPLEMENTATION.md). The owner subsequently authorized implementation and focused testing. The first runtime build was verified on disposable WordPress sites. Only OP-1 has closed. [Release approval](../governance/GOVERNANCE.md) is separate.
 
 ## Schema 1
 
@@ -91,7 +91,7 @@ Rehearse restoring a matching backup of the database, plugin, settings and media
 | Interrupt and retry | Stop before and after each table creation, after final verification and on both sides of the version write. Include preexisting rows in completed tables. Simulate a failed option write. Retry twice. No early `1`, lost rows, duplicate keys or repeated effects. |
 | Contention and damage | Race two runners, attempt a concurrent write and disconnect the lock holder. Test incompatible indexes, a missing table at `1` and a future version. Only a verified runner advances. Conflicts leave data intact. Rehearse snapshot restoration. |
 
-Also test failed audit writes, duplicate requests, stale edits, assignment removal, interrupted claims, missing owner data, staff and unrelated administrator denials, and successful same-account recovery with one audit event. These checks were required for the schema 1 milestone. AC-1 and AC-2 stayed open. The [current roadmap](../product/ROADMAP.md#path-to-100) schedules client and staff isolation for the portal milestone and staff restrictions and assigned delivery for the staff milestone. The assignment table supplies only one part of both workflows.
+Also test failed audit writes, duplicate requests, stale edits, assignment removal, interrupted claims, missing owner data, staff and unrelated administrator denials, and successful same-account recovery with one audit event. These checks were required for the schema 1 milestone. AC-1 and AC-2 stayed open. The [historical roadmap](https://github.com/irgordon/aperture-core/blob/c1d65df31c4fe22b1113254eacbf1c8da95bf6c3/docs/product/ROADMAP.md#path-to-100) schedules client and staff isolation for the portal milestone and staff restrictions and assigned delivery for the staff milestone. The assignment table supplies only one part of both workflows.
 
 The full historical results and original environment matrix remain in the 0.1.0 archive. Use [ADR 0007](0007-wordpress-minimum.md) for current host checks.
 

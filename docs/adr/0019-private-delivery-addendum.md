@@ -1,6 +1,6 @@
 # ADR 0019 addendum · Private links and file delivery
 
-December 29, 2026 · P0.02 Step 5 · Local implementation for review
+December 29, 2026 · P0.02 Step 5 · Integrated in [PR #17](https://github.com/irgordon/aperture-core/pull/17) at `39b2a84`
 
 ## Link presentation
 

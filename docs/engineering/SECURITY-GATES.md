@@ -46,6 +46,10 @@ Use this row per check. Keep the result when a replacement run is added.
 
 ## 4. Review the current admin boundary
 
+For Studio, check [ADR 0019](../adr/0019-studio-authorization.md), [ADR 0020](../adr/0020-studio-transactions.md) and the [disposable regressions](../wiki/UNIT-TESTS.md#studio-transaction-races). Review owner and assignment denials, approved-proof membership, replayed payments, the latest ledger review, allowance contention and file recovery. Check the pending marker before accepting any schema version. [MIG-01 through MIG-14](../adr/SCHEMA_EVOLUTION_SPEC.md) apply to the proposed migration.
+
+### Historical admin checks for the root plugin
+
 | Operation | Expected behavior to verify | Relevant controls |
 | --- | --- | --- |
 | Initial claim and recovery | Require the native capabilities, eligible persisted state, correct account, POST and action nonce. A second administrator cannot take over. Recovery records one event and grants no rights. | SEC-002 to SEC-005, SEC-011, SEC-013 |
@@ -56,6 +60,8 @@ Use this row per check. Keep the result when a replacement run is added.
 | Installation and retry | Distinguish activation, authorized lifecycle recovery and explicit POST retry. Check the supported minimum, a refused environment, interrupted state, concurrency and unchanged permissions. Never run a migration on a public request. | SEC-002, SEC-005, SEC-013, SEC-020 |
 
 ## 5. Before and during 0.3.0
+
+These historical checks apply to the root plugin’s upload lab. Studio uses the separate gates above.
 
 Follow the [roadmap](../product/ROADMAP.md) for status, the [schema 2 decision](../adr/0006-schema-2-addendum.md) for migration and recovery, and [ADR 0015](../adr/0015-storage-upload-protocol.md) for authorized development. Use disposable sites and non-client samples only. Validate structured input and resolve the current membership on the server. Refuse unsafe storage at runtime.
 

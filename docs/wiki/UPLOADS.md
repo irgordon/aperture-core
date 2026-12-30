@@ -1,4 +1,6 @@
-# Uploads · Approved design for 0.3.0
+# Legacy uploads · Approved design for 0.3.0
+
+**Historical lab only.** Use the [Studio guide](STUDIO-GUIDE.md) for the current uploader. Studio 1.0.0 refuses legacy schema 2 and its upload session table.
 
 See the [roadmap](../product/ROADMAP.md) for status. On a configured disposable site, open Projects, choose a JPEG on a draft and select **Upload or retry**. After a reload select the same file and choose **Resume**. **Awaiting validation** means private bytes only. No image is ready. Cancel test transfers after use.
 

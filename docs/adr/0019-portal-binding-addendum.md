@@ -1,6 +1,6 @@
 # ADR 0019 addendum · Client sessions and delivery access
 
-December 29, 2026 · P0.02 Step 3 · Local implementation for review
+December 29, 2026 · P0.02 Step 3 · Integrated in [PR #17](https://github.com/irgordon/aperture-core/pull/17) at `39b2a84`
 
 Extends [Studio request and administrator authorization](0019-studio-authorization.md). Schema 1.0.0 has nine tables. A token row identifies its project and client, but has no parent grant or release column. Two grants on one project can exist at the same time. Their timestamps cannot establish which grant the client presented.
 

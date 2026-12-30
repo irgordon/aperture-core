@@ -4,6 +4,12 @@ One WordPress site holds one studio's projects. The photographer opens a project
 
 This document defines the responsibilities and boundaries of the product. The [product requirements](../product/PRD.md) and [roadmap](../product/ROADMAP.md) define the intended workflows and initial release scope. Detailed schemas, state machines, format policies and migration contracts require approved ADRs and engineering specifications. Consult the [studio guide](../wiki/STUDIO-GUIDE.md) for available operations.
 
+## Current implementation and proposed changes
+
+The [Studio entry point](../../studio/aperture.php) loads the [nine-table 1.0.0 schema](../../studio/includes/class-schema.php). [ADR 0019](../adr/0019-studio-authorization.md) and [ADR 0020](../adr/0020-studio-transactions.md) describe current access and transaction behavior. The remaining sections describe the product target. Studio currently processes files synchronously and stores the release manifest in JSON.
+
+[ADR 0018](../adr/ADR-0018.md) and the [schema specification](../adr/SCHEMA_EVOLUTION_SPEC.md) propose normalized release items in P1, background jobs, chunks and leases in P2, and a separate public catalog in P3. These structures await approval and verification.
+
 ## Security responsibilities
 
 WordPress establishes the owner or staff account and effective capabilities. Aperture Core resolves the stored owner, assignment or client grant, checks the requested operation and controls all state changes. A client uses a project-bound session. The portal, any Aperture Pro interface and the photography theme may present authorized results only. They cannot grant access, choose a storage path, authorize a price or confirm a payment. This boundary creates no dependency on a separate plugin.
