@@ -4,7 +4,7 @@
     "type": "wordpress-plugin",
     "license": "BSD-3-Clause",
     "require": {
-        "php": ">=8.3"
+        "php": ">=8.4"
     },
     "require-dev": {
         "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
@@ -16,20 +16,28 @@
         "php-stubs/wordpress-stubs": "^7.2"
     },
     "autoload": {
-        "psr-4": { "ApertureCore\\": "src/" }
+        "psr-4": {
+            "ApertureCore\\": "src/"
+        }
     },
     "config": {
         "allow-plugins": {
             "dealerdirect/phpcodesniffer-composer-installer": true
         },
-        "platform": { "php": "8.3.0" },
+        "platform": {
+            "php": "8.4.0"
+        },
         "sort-packages": true
     },
     "scripts": {
-        "lint": "phpcs --standard=docs/engineering/phpcs.xml .",
-        "analyse": "phpstan analyse --no-progress --memory-limit=768M",
+        "lint": "phpcs --standard=docs/engineering/studio-phpcs.xml studio",
+        "analyse": "phpstan analyse -c docs/engineering/studio-phpstan.neon --no-progress --memory-limit=768M",
         "test": "phpunit",
-        "check": ["@lint", "@analyse", "@test"],
+        "check": [
+            "@lint",
+            "@analyse",
+            "@test"
+        ],
         "build": "python3 scripts/build.py"
     }
 }

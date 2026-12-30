@@ -1,6 +1,6 @@
 # Aperture Studio · Implementation and operations
 
-Use the [roadmap](../product/ROADMAP.md) for scope and the [governance rules](../governance/GOVERNANCE.md) for approvals. This guide covers the [Studio runtime](../../studio/aperture.php) at P0.03. The [earlier implementation plan](https://github.com/irgordon/aperture-core/blob/71be48439e9e80682263954d3529773b34ea2517/docs/engineering/IMPLEMENTATION.md) describes the root plugin and legacy schema experiments. Do not apply its installation or migration procedure to Studio.
+Use the [roadmap](../product/ROADMAP.md) for scope and the [governance rules](../governance/GOVERNANCE.md) for approvals. This guide covers the [Studio runtime](../../studio/aperture.php) at P0.03.
 
 ## 1. Deployment and compatibility
 
@@ -60,7 +60,7 @@ vendor/bin/phpcs --standard=docs/engineering/studio-phpcs.xml --report=json stud
 vendor/bin/phpstan analyse -c docs/engineering/studio-phpstan.neon --no-progress --memory-limit=768M --error-format=json studio
 ```
 
-Compare findings by file, method, rule, message and occurrence. Lower totals alone cannot establish zero additions. Record configuration, versions, source identity and outstanding findings with the candidate. Retain the [legacy source checks](../adr/0013-studio-patch.md#verification) for their original scope.
+Compare findings by file, method, rule, message and occurrence. Lower totals alone cannot establish zero additions. Record configuration, versions, source identity and outstanding findings with the candidate.
 
 Run checks on each proposed change and on the exact release candidate. Pin tested versions in the build record and refresh them on upstream security releases. Run dependency audits on changes and weekly.
 
@@ -77,7 +77,7 @@ Target WCAG 2.2 AA for both journeys. Combine axe checks with manual keyboard, c
 
 ## 7. Installation, upgrades and removal
 
-Follow [ADR 0016](../adr/0016-studio-install-integrity.md). Keep the legacy root plugin separate. The current installer verifies compatibility and creates a fresh nine-table schema under a site lock. An unknown version, drift, forbidden legacy state or pending operation blocks normal use. An existing version string alone never proves completion. No migration or speculative repair runs on a public request.
+Follow [ADR 0016](../adr/0016-studio-install-integrity.md). The current installer verifies compatibility and creates a fresh nine-table schema under a site lock. An unknown version, drift, forbidden legacy state or pending operation blocks normal use. An existing version string alone never proves completion. No migration or speculative repair runs on a public request.
 
 Deactivation preserves data. Uninstall preserves data by default. Only a separately authorized, explicitly confirmed purge of a verified compatible installation may remove Studio records and files. Exercise destructive fixtures solely in a disposable lab.
 

@@ -1,8 +1,8 @@
 # ADR 0016: Studio installation and integrity
 
 Status: Owner approved on 2026-12-29; implementation candidate, not release authorization.
-Baseline: development/studio at 8a1a04b4d392ca068fa9f1911e142fa524c0321d.
-Scope: p0/studio-install-integrity, proposed PR 01. Main remains untouched.
+Baseline: Studio v1.0.0 at 8a1a04b4d392ca068fa9f1911e142fa524c0321d.
+Scope: Studio installation integrity, PR #16.
 
 ## Decision
 
@@ -49,7 +49,7 @@ The Studio-specific development profiles target PHP 8.4, with maximum PHPStan an
 - PHP 8.3 native execution was unavailable. This compatibility gate is now retired; negative rejection and fresh PHP 8.4+ regression evidence are required for the revised candidate.
 - PHPCS: zero errors, 234 warnings (baseline 2 errors, 222 warnings). Warnings still open. Schema metadata uses intentional direct uncached queries; no ruleset changes.
 - PHPStan maximum: 1,108 findings (baseline 1,115); FAIL. Full remediation remains stage 04. No baseline suppression was introduced.
-- No changes to root v0.3.0 runtime or CI. No live customer data or mail.
+- No live customer data or mail.
 - Legacy fixtures represent incompatible populated shared and exclusive tables and legacy options, not a full installation of each prior release. Rehearsal of actual legacy versions remains a migration gate.
 - The DDL fault probe denies CREATE before the first table; the pending marker and missing/unknown/drifted schema tests verify refusal. Interruption between individual DDL statements has not been fault-injected.
 

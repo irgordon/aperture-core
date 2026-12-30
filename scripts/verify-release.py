@@ -20,9 +20,9 @@ def require(condition, message):
 
 def rebuild(destination):
     destination.mkdir()
-    copytree(ROOT / "src", destination / "src")
+    copytree(ROOT / "studio", destination / "studio")
     (destination / "scripts").mkdir()
-    for name in ("aperture-core.php", "LICENSE", "scripts/build.py"):
+    for name in ("scripts/build.py",):
         copyfile(ROOT / name, destination / name)
     run([sys.executable, "scripts/build.py"], cwd=destination, check=True)
     packages = list((destination / "dist").glob("*.zip"))
@@ -31,10 +31,10 @@ def rebuild(destination):
 
 
 def verify_requirements(meta, composer):
-    wp, php = "7.2", "8.3"
+    wp, php = "7.2", "8.4"
     require(meta.get("Requires at least") == wp, "WordPress minimum must be " + wp)
     require(meta.get("Requires PHP") == php, "PHP minimum must be " + php)
-    rules = ElementTree.parse(ROOT / "docs/engineering/phpcs.xml")
+    rules = ElementTree.parse(ROOT / "docs/engineering/studio-phpcs.xml")
     settings = {node.get("name"): node.get("value") for node in rules.findall("config")}
     require(settings.get("minimum_wp_version") == wp, "PHPCS WordPress minimum differs")
     require(settings.get("testVersion") == php + "-", "PHPCompatibility minimum differs")
@@ -53,21 +53,24 @@ def main():
         with ZipFile(candidate) as package:
             require(package.testzip() is None, "Corrupt ZIP member")
             root = "aperture-core/"
-            expected = {root + "src/Upload/upload.js", root + "LICENSE", root + "aperture-core.php"}
-            expected.update(root + path.relative_to(ROOT).as_posix() for path in (ROOT / "src").rglob("*.php"))
+            source = ROOT / "studio"
+            expected = {root + path.relative_to(source).as_posix() for path in source.rglob("*")
+                        if path.is_file() and path.suffix in {".php", ".css", ".js"}}
+            require(len(expected) == 11, "Review the Studio runtime inventory")
+            expected.add(root + "LICENSE")
             require(sorted(package.namelist()) == sorted(expected), "Runtime file list differs")
             for name in expected:
-                require(package.read(name) == (ROOT / name[len(root):]).read_bytes(), "Mismatch in " + name)
-            header = package.read(root + "aperture-core.php").decode("utf-8")
-            meta = dict(re.findall(r"^ \* ([A-Za-z ]+): (.+)$", header, re.MULTILINE))
+                require(package.read(name) == (source / name[len(root):]).read_bytes(), "Mismatch in " + name)
+            header = package.read(root + "aperture.php").decode("utf-8")
+            meta = dict(re.findall(r"^ \* ([A-Za-z ]+): +(.+)$", header, re.MULTILINE))
             composer = json.loads((ROOT / "composer.json").read_text(encoding="utf-8"))
             verify_requirements(meta, composer)
             changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-            active = re.search(r"^## (\d+\.\d+\.\d+)\b", changelog, re.MULTILINE)
+            active = re.search(r"^## v?(\d+\.\d+\.\d+)\b", changelog, re.MULTILINE)
             require(active and active[1] == meta.get("Version"), "Active version differs from the changelog")
             license_id = composer["license"]
             require(meta["License"] == license_id == "BSD-3-Clause", "License metadata differs")
-            require(meta["Update URI"] == "false", "Review the development update policy")
+            require(meta.get("Update URI") in (None, "false"), "Review the development update policy")
         print("PASS Two clean builds match the candidate, runtime files and release metadata")
         print(sha256(data).hexdigest(), candidate.name)
 

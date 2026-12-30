@@ -1,11 +1,11 @@
 # Aperture Studio Roadmap
 
 **Product:** Aperture Core  
-**Development track:** `development/studio`  
+**Development track:** `main`
 **Scope:** Single-studio production release  
 **Approval:** Final owner approval for the P0–P5 roadmap, 2026-12-29
 
-This roadmap governs development on `development/studio`. Each phase requires evidence that its exit criteria are met. Production release and deployment require separate owner authorization.
+This roadmap governs development on `main`. Each phase requires evidence that its exit criteria are met. Production release and deployment require separate owner authorization.
 
 ## 1. Product objective
 

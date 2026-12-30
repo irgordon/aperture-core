@@ -5,7 +5,7 @@ Use a disposable, single-site WordPress installation with sample photographs, te
 ## Set up your studio
 
 1. Check [the requirements](../engineering/IMPLEMENTATION.md#1-deployment-and-compatibility). Use WordPress 7.2 or newer, PHP 8.4.0 or newer, trusted HTTPS and a writable private directory outside all public mappings.
-2. Use the reviewed Studio package or the contents of [studio/](../../studio/) in a dedicated `wp-content/plugins/aperture-core/` directory. Confirm the plugin entry point is `aperture.php`. Keep the legacy root plugin and its data separate. Back up an existing site before any change.
+2. Use the reviewed Studio package or the contents of [studio/](../../studio/) in a dedicated `wp-content/plugins/aperture-core/` directory. Confirm the plugin entry point is `aperture.php`. Use an isolated database and private storage root. Back up an existing site before any change.
 3. Activate as the intended owner. Open **Aperture Core**. Confirm the designated account, complete any available owner claim and enter the studio name, support email and watermark. Choose private storage and complete setup. A second administrator cannot take over a claimed studio.
 4. Open **Aperture Core → Settings & Health**. Verify the configured storage and check that WordPress mail reaches the test mailbox. Reload old forms after changing builds.
 
@@ -29,5 +29,3 @@ Publish the invitation. The issuing page shows the private link once. Open the e
 ## Retry an interrupted installation
 
 Stop if Studio reports an incomplete installation, unknown schema or legacy data. Preserve the database, settings, plugin and private media together. Ask the operator to follow [installation and recovery](../engineering/IMPLEMENTATION.md#7-installation-upgrades-and-removal). Never clear ownership or a pending marker to bypass a refusal. Studio 1.0.0 does not automatically repair an interrupted install.
-
-The [earlier 0.3.0 guide](https://github.com/irgordon/aperture-core/blob/71be48439e9e80682263954d3529773b34ea2517/docs/wiki/STUDIO-GUIDE.md) applies only to the legacy plugin.

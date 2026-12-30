@@ -6,47 +6,33 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = "aperture-core"
+SOURCE = ROOT / "studio"
 RUNTIME = (
+    "aperture.php",
+    "uninstall.php",
+    "assets/admin.css",
+    "assets/admin.js",
+    "assets/portal.css",
+    "includes/class-admin.php",
+    "includes/class-media.php",
+    "includes/class-portal.php",
+    "includes/class-privacy.php",
+    "includes/class-schema.php",
+    "includes/class-security.php",
     "LICENSE",
-    "aperture-core.php",
-    "src/Requirements.php",
-    "src/Storage/Provider.php",
-    "src/Storage/Storage_Error.php",
-    "src/Storage/File_Identity.php",
-    "src/Storage/Local.php",
-    "src/Projects/Access.php",
-    "src/Projects/FieldError.php",
-    "src/Projects/Change.php",
-    "src/Projects/Audit.php",
-    "src/Projects/Records.php",
-    "src/WordPress/Database.php",
-    "src/WordPress/Schema.php",
-    "src/WordPress/Memberships.php",
-    "src/WordPress/Feedback.php",
-    "src/WordPress/Workspace.php",
-    "src/WordPress/Setup.php",
-    "src/WordPress/Studio.php",
-    "src/WordPress/Admin.php",
-    "src/Upload/Chunk_Plan.php",
-    "src/Upload/Request_Fields.php",
-    "src/Upload/Session_Rules.php",
-    "src/Upload/Host.php",
-    "src/Upload/Sessions.php",
-    "src/Upload/Uploads.php",
-    "src/Upload/upload.js",
 )
 
 
 def build():
-    header = (ROOT / f"{SLUG}.php").read_text(encoding="utf-8")
-    version = re.search(r"^ \* Version: (\d+\.\d+\.\d+)$", header, re.MULTILINE)
+    header = (SOURCE / "aperture.php").read_text(encoding="utf-8")
+    version = re.search(r"^ \* Version:  *(\d+\.\d+\.\d+)$", header, re.MULTILINE)
     if not version:
         raise ValueError("Missing semantic plugin version")
     dest = ROOT / "dist" / f"{SLUG}-{version[1]}.zip"
     dest.parent.mkdir(exist_ok=True)
     files = {}
     for filename in RUNTIME:
-        item = ROOT / filename
+        item = SOURCE / filename
         if item.resolve() != item or not item.is_file():
             raise ValueError(f"Missing or linked file: {filename}")
         files[f"{SLUG}/{filename}"] = item.read_bytes()

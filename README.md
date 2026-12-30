@@ -1,18 +1,13 @@
-<h1 align="center">Aperture Core</h1>
+# Aperture Core
 
-<p align="center"><strong>Your photography studio, inside WordPress.</strong></p>
+**Studio v1.0.0** is a WordPress plugin for a single photography studio. Create a private client project, share proofs, freeze an approval, record manual payments and deliver matched finals by individual download or ZIP.
 
-<p align="center">
-  <a href="https://wordpress.org/"><img alt="WordPress 7.2+" src="https://img.shields.io/badge/WordPress-7.2%2B-21759B?style=for-the-badge&amp;logo=wordpress&amp;logoColor=white"></a>
-  <a href="https://www.php.net/"><img alt="PHP 8.4+ (Studio target)" src="https://img.shields.io/badge/PHP-8.4%2B-777BB4?style=for-the-badge&amp;logo=php&amp;logoColor=white"></a>
-  <a href="https://www.mysql.com/"><img alt="MySQL 8.0+" src="https://img.shields.io/badge/MySQL-8.0%2B-4479A1?style=for-the-badge&amp;logo=mysql&amp;logoColor=white"></a>
-</p>
+## Build and install
 
-Work solo or bring an assistant on board. Aperture Core gives your studio a home on the website you already manage. You choose who owns the workspace, give each helper a separate login and keep studio settings under your control.
+Run `python3 scripts/build.py` from the repository root. The build writes `dist/aperture-core-1.0.0.zip` and a SHA-256 checksum. The ZIP contains the 11 runtime files from [studio/](studio/) and the BSD license. WordPress loads `aperture-core/aperture.php`.
 
-- [Explore the studio guide](docs/wiki/readme.md)
-- [Studio production roadmap](docs/product/ROADMAP.md)
-- [Governance](docs/governance/GOVERNANCE.md)
-- [Security](docs/governance/SECURITY.md)
-- [BSD 3-Clause License](LICENSE)
-- [Changelog](CHANGELOG.md)
+Use a clean single-site WordPress 7.2+ test installation with PHP 8.4+, InnoDB and writable private storage outside the web root. Upload the built ZIP under Plugins, activate Aperture Core and follow the [photographer's guide](docs/wiki/STUDIO-GUIDE.md). Production hosting and deployment still require verification and approval.
+
+## Project
+
+[Version history](CHANGELOG.md) · [Documentation](docs/README.md) · [Tests](docs/wiki/UNIT-TESTS.md) · [Roadmap](docs/product/ROADMAP.md) · [Security](docs/governance/SECURITY.md) · [License](LICENSE)

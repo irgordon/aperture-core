@@ -15,7 +15,11 @@ parser.add_argument('--wordpress',type=Path,required=True,help='Official WordPre
 parser.add_argument('--db-basedir',type=Path,help='Optional MariaDB basedir')
 parser.add_argument('--unsupported-php',type=Path,help='Optional PHP 8.3 executable for negative checks only')
 parser.add_argument('--race-fpm', type=Path, help='Optional PHP-FPM executable for disposable transaction races')
+parser.add_argument('--package', type=Path, help='Check and install a locally built Studio ZIP')
+parser.add_argument('--mysql', action='store_true', help='Use a disposable MySQL 8 server for the serial suite')
 args=parser.parse_args()
+if args.mysql and args.race_fpm:
+    parser.error('The race fixtures require MariaDB')
 source=here.parent.parent/'studio'
 def check(condition, label):
     if not condition: raise AssertionError(label)
@@ -651,17 +655,34 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         session.close()
 
 with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
-    site=Site(Path(temp),source,False,False)
+    site=Site(Path(temp),source,args.mysql,False)
     cmd=['--no-defaults','--datadir='+temp+'/data']
     if args.db_basedir:
         cmd.append('--basedir='+str(args.db_basedir))
-    execute('mariadb-install-db',*cmd,'--skip-test-db')
-    with background(['mariadbd',*cmd,'--socket=','--bind-address=127.0.0.1','--skip-name-resolve','--port='+str(site.db_port),'--init-file='+str(site.init),'--pid-file='+temp+'/db.pid'],site.tmp/'db.log') as db:
+    if args.mysql:
+        daemon='mysqld'
+        cmd+=['--mysqlx=OFF','--secure-file-priv=NULL']
+        if args.db_basedir:
+            cmd.append('--lc-messages-dir='+str(args.db_basedir/'share/mysql'))
+        execute(daemon,*cmd,'--initialize',stderr=sp.DEVNULL)
+    else:
+        daemon='mariadbd'
+        execute('mariadb-install-db',*cmd,'--skip-test-db')
+    with background([daemon,*cmd,'--socket='+temp+'/db.sock','--bind-address=127.0.0.1','--skip-name-resolve','--port='+str(site.db_port),'--init-file='+str(site.init),'--pid-file='+temp+'/db.pid'],site.tmp/'db.log') as db:
         wait_ready(db,lambda:execute(site.cli,*site.client,'-BN','-e','SELECT 1',stderr=sp.DEVNULL)=='1')
         site.install(args.wordpress)
         for path in (site.root/'wp-content/mu-plugins').glob('*.php'): path.unlink()
         plugin=site.root/'wp-content/plugins/aperture-core'
-        shutil.copytree(source,plugin)
+        if args.package:
+            expected = {'aperture-core/'+p.relative_to(source).as_posix():p.read_bytes()
+                        for p in source.rglob('*') if p.is_file() and p.name != 'README.md' and not p.name.startswith('.')}
+            with ZipFile(args.package) as package:
+                if (sorted(package.namelist()) != sorted(expected)
+                        or any(package.read(n) != data for n,data in expected.items())):
+                    raise ValueError('Package differs from the Studio source inventory')
+                package.extractall(plugin.parent)
+        else:
+            shutil.copytree(source,plugin)
         pw=secrets.token_hex(18)
         def php(code,*options):return execute('php','-d',MAIL_SINK,*options,'-r',code,cwd=site.root)
         out=php("define('WP_INSTALLING',true);require 'wp-load.php';require_once ABSPATH.'wp-admin/includes/upgrade.php';wp_install('Test','tester','tester@example.org',false,'','"+pw+"');")
@@ -853,7 +874,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                     check(response.status_code==code and response.content==b'Request denied.'
                           and 'no-store' in response.headers.get('cache-control','')
                           and 'set-cookie' not in response.headers,
-                          'AUTH-24 MariaDB audit insert denied, generic HTTP '+str(code))
+                          'AUTH-24 database audit insert denied, generic HTTP '+str(code))
                 check(site.sql(denied)==prior and state()==snapshot
                       and (site.tmp/'php.log').read_text().count('Aperture: request denied, audit unavailable.')==2,
                       'AUTH-23/24 two fallback entries and unchanged business data')

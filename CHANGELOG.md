@@ -1,8 +1,15 @@
 # Changelog
 
-Version history. See the [decision records](docs/wiki/readme.md#decision-records) for architectural decisions, engineering details and verification evidence.
+## v1.0.0 · Studio
 
-## Unreleased · Studio
+The first complete [Studio snapshot](https://github.com/irgordon/aperture-core/tree/8a1a04b4d392ca068fa9f1911e142fa524c0321d/studio) was imported on December 29, 2026. Its 11 runtime files comprise the WordPress entry point, uninstall handler, six PHP classes and three browser assets. The license and README accompanied the source.
+
+Original supplied ZIP SHA-256 — `02c04481d687ba9462e6e51f33a557b235ca1671863305e72f9182d2af99665b`.
+
+### Changes since the initial import
+
+The [installation](docs/adr/0016-studio-install-integrity.md), [authorization](docs/adr/0019-studio-authorization.md) and [transaction](docs/adr/0020-studio-transactions.md) changes retain the nine-table schema. The build now packages Studio directly from the same 11 runtime paths.
+
 
 - Check private media against asset and release records before disposable uninstall. Both cold runs and the local HTTPS walkthrough found no temporary or orphan files. [ADR 0020](docs/adr/0020-studio-transactions.md) records the local results and outstanding production host checks, including MySQL 8, persistent caching and abrupt worker termination.
 
@@ -31,63 +38,3 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 - Require secure connections for private galleries, downloads and Studio administration.
 - Restrict staff to assigned projects. Reserve setup, payments, settings and restoration of revoked deliveries for the designated studio owner after the initial claim.
 - Reject forms submitted for a different project, proof or release. Reopen the project to refresh an older form.
-
-## 0.3.0 · December 29, 2026
-
-- Add private local storage and resumable JPEG transfers on configured test sites. Images await validation.
-
-## 0.2.7 · December 28, 2026
-
-- Administrators can upgrade the studio database and resume an interrupted upgrade. Photo uploads remain unavailable.
-
-## 0.2.6 · December 28, 2026
-
-- Remove project assignments when a WordPress account is deleted and record the removals in Activity.
-
-## 0.2.5 · December 28, 2026
-
-- Clients, Studio Settings and Activity now explain database read failures, as Projects does.
-
-## 0.2.4 · December 28, 2026
-
-- Improved draft client ID feedback and independent project member paging.
-- Corrected audit reasons. [ADR 0013](docs/adr/0013-studio-patch.md)
-
-## 0.2.3 · December 27, 2026
-
-- Improved setup recovery, database query efficiency and form feedback. [ADR 0010](docs/adr/0010-stabilization.md)
-
-## 0.2.2 · December 27, 2026
-
-- Strengthened input validation, stale form handling, audit receipts and member paging. [ADR 0009](docs/adr/0009-security-hardening.md)
-
-## 0.2.1 · December 27, 2026
-
-- **Breaking change:** Requires WordPress 7.2 or newer; PHP 8.3 remains the minimum. Back up the site and update WordPress before replacing the plugin. [ADR 0007](docs/adr/0007-wordpress-minimum.md)
-- Added studio onboarding, editable studio settings and an encoding warning. [ADR 0008](docs/adr/0008-studio-onboarding.md)
-
-## 0.2.0 · December 27, 2026
-
-- Defined the private storage and resumable upload design. No installable build corresponds to this version. [ADR 0006](docs/adr/0006-private-uploads.md)
-
-## 0.1.1 · December 27, 2026
-
-- Fixed activation with missing database character set or collation settings while preserving schema 1. [Encoding addendum](docs/adr/0004-encoding-addendum.md)
-
-## 0.1.0 · December 26, 2026
-
-- Added studio tables, client and draft editing, staff assignments, owner recovery and audit receipts. [ADR 0004](docs/adr/0004-schema.md)
-- Adopted BSD 3-Clause for the project's source and consolidated documentation. [ADR 0005](docs/adr/0005-source-and-documentation.md)
-
-## 0.0.2 · December 26, 2026
-
-- Preserved existing staff role grants during reactivation and improved Health diagnostics.
-- Included GPL-2.0-or-later licensing for this version. [ADR 0003](docs/adr/0003-staff-role.md)
-
-## 0.0.1 · December 26, 2026
-
-- Added compatibility checks, owner designation, the Studio Staff role, access controls and automated checks. [ADR 0002](docs/adr/0002-foundation.md)
-
-## 0.0.0 · December 26, 2026
-
-- Established the single-studio product scope, architecture and governance. Documentation only. [ADR 0001](docs/adr/0001-single-studio.md)
