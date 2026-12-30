@@ -497,6 +497,25 @@ final class Security {
 	}
 
 	/**
+	 * Check the exact generated directory before any file lookup or creation.
+	 * resolve_contained_path() verifies each canonical parent and rejects links.
+	 *
+	 * @param int    $project_id Authorized project.
+	 * @param string $category   Expected media directory.
+	 * @param string $key        Relative storage key.
+	 * @param bool   $must_exist Require an existing regular file.
+	 * @return string|\WP_Error Verified path or a generic refusal.
+	 */
+	public static function resolve_project_path( int $project_id, string $category, string $key, bool $must_exist = true ): string|\WP_Error {
+		if ( $project_id <= 0 || ! in_array( $category, array( 'proofs', 'finals', 'archives' ), true )
+			|| dirname( $key ) !== $category . '/p' . $project_id ) {
+			return new \WP_Error( 'storage_containment_denied', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
+		}
+
+		return self::resolve_contained_path( $key, $must_exist );
+	}
+
+	/**
 	 * Resolve relative server-generated key strictly inside the verified private storage root (SEC-009).
 	 *
 	 * @param string $rel_path   Relative storage key.

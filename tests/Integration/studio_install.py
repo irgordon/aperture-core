@@ -1,4 +1,5 @@
 import argparse, sys, os, secrets, tempfile, subprocess as sp, shutil, re, io, json
+from contextlib import contextmanager
 from pathlib import Path
 from zipfile import ZipFile
 import hashlib, hmac
@@ -37,17 +38,27 @@ def submit(s,r,action,fields=None,files=None,follow=True,op=None):
     data.update(fields or {})
     headers = {'Origin':'null','Sec-Fetch-Site':'same-origin'} if not action.startswith('aperture_') else {'Origin':site.base}
     return s.post(f.get('action'),headers=headers,data=data,files=files,follow_redirects=follow,timeout=30)
+
+
+def private_headers(response, label):
+    cache = response.headers.get('cache-control','')
+    check('private' in cache and 'no-store' in cache
+          and response.headers.get('x-content-type-options')=='nosniff'
+          and response.headers.get('referrer-policy')=='no-referrer','AUTH-19 '+label)
+
+
 def issued_link(owner, response, project, kind):
     page = soup(response)
     links = page.xpath('//textarea[@id="client-link" and @readonly]/text()')
     back = page.xpath('//a/@href')
-    cache = response.headers.get('cache-control','')
-    check(len(links)==1 and not response.history and 'location' not in response.headers
-          and 'private' in cache and 'no-store' in cache
-          and response.headers.get('referrer-policy')=='no-referrer' and back==[project],
+    check(len(links)==1 and not response.history and 'location' not in response.headers and back==[project],
           'AUTH-22 private POST response and clean return for '+kind)
     link = links[0]
     token = httpx.URL(link).params['token'].split('.')[0]
+    private_headers(response,kind)
+    rows = site.sql("SELECT option_name, option_value FROM wp_options")
+    check('ap_inv_link_' not in rows and 'ap_dl_link_' not in rows and token not in rows,
+          'AUTH-22 options before project reload '+kind)
     later = owner.get(project)
     check(later.status_code==200 and token not in later.text and token not in str(response.headers)
           and token not in site.sql('SELECT option_value FROM wp_options')
@@ -73,7 +84,7 @@ def unavailable_media(path, request, label):
             response = request()
             check(response.status_code==404 and outside.read_bytes() not in response.content
                   and str(site.tmp) not in response.text and site.sql(count)==initial,
-                  label+' '+mode+' denied without disclosure or charge')
+                  'AUTH-18/21 '+label+' '+mode+' denied without disclosure or charge')
     finally:
         if not path.is_symlink() and path.is_dir():
             path.rmdir()
@@ -170,6 +181,51 @@ def csrf_matrix(session, page, actions, other=None):
     check(events.splitlines()==reasons, f'AUTH-23 {label} redacted denials in order ({len(reasons)})')
     check(state()==before,'AUTH-12/14/15 no business, session or allowance changes for '+label)
 
+@contextmanager
+def stored_value(table, row_id, column, value):
+    """Change only synthetic fixture metadata. Never reset allowances or audit rows."""
+    target = f"wp_aperture_{table}"
+    original = site.sql(f"SELECT HEX({column}) FROM {target} WHERE id={row_id}")
+    try:
+        site.sql(f"UPDATE {target} SET {column}=UNHEX('{value.encode().hex()}') WHERE id={row_id}")
+        yield
+    finally:
+        site.sql(f"UPDATE {target} SET {column}=UNHEX('{original}') WHERE id={row_id}")
+
+
+def delivery_paths(download, page, final_id):
+    root = site.tmp/'private'
+    manifest = json.loads(bytes.fromhex(site.sql('SELECT HEX(manifest_json) FROM wp_aperture_releases WHERE id=1')))
+    entry = next(item for item in manifest if item['final_asset_id']==int(final_id))
+    count = 'SELECT download_count FROM wp_aperture_releases WHERE id=1'
+
+    def rejected(action, label, reason='storage_containment_denied'):
+        last = int(site.sql('SELECT MAX(id) FROM wp_aperture_audit'))
+        response = submit(download,page,action,follow=False)
+        events = site.sql(f"SELECT outcome,reason_code FROM wp_aperture_audit WHERE id>{last} ORDER BY id")
+        check(response.status_code==404 and response.content==b'Request denied.'
+              and site.sql(count)=='0' and events=='deny\t'+reason,
+              'AUTH-18/21 '+label+' denied without charge or transfer start')
+
+    for key in ('finals/p2/foreign.jpg','finals/p10/prefix.jpg','originals/p1/wrong.jpg'):
+        target = root/key
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes(b'synthetic private file')
+        entry['derivative_rel_path'] = key
+        with stored_value('releases',1,'manifest_json',json.dumps(manifest)):
+            if key.startswith('finals/p2/'):
+                rejected('download_file','manifest and asset disagree','manifest_mismatch')
+            with stored_value('assets',final_id,'derivative_rel_path',key):
+                rejected('download_file','matching asset and manifest in '+str(Path(key).parent))
+
+    for key in ('archives/p2/foreign.zip','archives/p10/prefix.zip','finals/p1/wrong.zip'):
+        target = root/key
+        target.parent.mkdir(parents=True,exist_ok=True)
+        target.write_bytes(b'synthetic private archive')
+        with stored_value('releases',1,'zip_rel_path',key):
+            rejected('download_zip','archive in '+str(Path(key).parent))
+
+
 def grant_matrix(invited, invite, link, proof_url):
     """Keep the original invitation session open while a separate download grant is active."""
     portal = site.base+'/?aperture=portal'
@@ -244,7 +300,18 @@ def grant_matrix(invited, invite, link, proof_url):
                              ('download_zip','SELECT zip_rel_path FROM wp_aperture_releases WHERE id=1')]:
             unavailable_media(site.tmp/'private'/site.sql(query),
                               lambda:submit(download,downloads,action,follow=False),action)
+        final_id=site.sql("SELECT id FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1 LIMIT 1")
+        refused=invited.get(portal+'&aperture_action=proof&asset='+final_id)
+        check(refused.status_code==404 and refused.content==b'Request denied.','AUTH-05 invitation cannot stream a final as proof')
+        for kind in ('proof','final'):
+            key=site.sql("SELECT original_rel_path FROM wp_aperture_assets WHERE project_id=1 AND asset_kind='"+kind+"' LIMIT 1")
+            for session,scope in [(invited,'invitation'),(download,'delivery')]:
+                resp=session.get(portal+'&aperture_action=proof&asset='+key)
+                check(resp.status_code in (403,404) and resp.content==b'Request denied.',
+                      'AUTH-05 '+scope+' rejects original key for '+kind)
+        delivery_paths(download,downloads,final_id)
         final = submit(download,downloads,'download_file',follow=False)
+        private_headers(final,'individual download')
         check(final.status_code==200 and final.headers.get('Content-Type')=='image/jpeg'
               and site.sql('SELECT download_count FROM wp_aperture_releases WHERE id=1')=='1',
               'AUTH-12/14 valid individual download spends exactly one allowance')
@@ -654,10 +721,12 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                           and response.headers['referrer-policy'] == 'no-referrer',
                           'HTTP blocked before private response or cookie '+verb+' '+url.split('?')[1].split('=')[-1])
                 check(int(site.sql(denied)) == before+4, 'Each HTTP refusal persists a denial')
+                check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE outcome='deny' ORDER BY id DESC LIMIT 4").splitlines()==['transport']*4,
+                      'AUTH-16 portal, bearer, proof and ZIP HTTP transport denials')
                 config = site.tmp/'transfer.php'
                 config.write_text("<?php define('APERTURE_CORE_ALLOW_LOOPBACK_HTTP', true);")
                 check(probe.get(portal, headers={'Host':'foreign.example'}).status_code == 403,
-                      'Loopback opt-in rejects foreign Host')
+                      'AUTH-17 loopback opt-in rejects foreign Host')
                 check(probe.post(post_url, data={'action':'aperture_create_project'}).status_code == 403 and
                       site.sql("SELECT COUNT(*) FROM wp_aperture_audit WHERE reason_code='authentication'") == '1',
                       'Anonymous admin action denied and audited')
@@ -669,7 +738,7 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
                     check(probe.post(portal, headers=headers).status_code == 403, 'Reject invalid request provenance '+str(headers))
                 bootstrap = r"""require 'wp-load.php'; use ApertureCore\Security;
                     $_SERVER['HTTP_HOST']=substr(WP_HOME,7); $_SERVER['REMOTE_ADDR']='192.0.2.10';"""
-                check(php(bootstrap+"echo (int)Security::transport_is_secure();") == '0', 'Reject remote peer on loopback Host')
+                check(php(bootstrap+"echo (int)Security::transport_is_secure();") == '0', 'AUTH-17 reject remote peer on loopback Host')
                 check(php(bootstrap+r"""
                     $_SERVER['REMOTE_ADDR']='127.0.0.1';
                     $_SERVER['HTTP_REFERER']=WP_HOME.'/gallery';
@@ -703,9 +772,27 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             config.unlink()
             check(owner.post(post_url, data={'action':'aperture_onboarding_identity'}).status_code == 403,
                   'Authenticated admin HTTP mutation denied')
+            check(site.sql("SELECT reason_code FROM wp_aperture_audit ORDER BY id DESC LIMIT 1")=='transport',
+                  'AUTH-16 admin HTTP transport denial')
             config.write_text("<?php define('APERTURE_CORE_ALLOW_LOOPBACK_HTTP', true);")
             check(owner.get(post_url+'?action=aperture_claim_owner').status_code == 405,
                   'Admin actions require POST')
+            snapshot = state()
+            prior = site.sql(denied)
+            site.sql("CREATE TRIGGER audit_unavailable BEFORE INSERT ON wp_aperture_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture_audit_unavailable'")
+            try:
+                refusal = owner.get(post_url+'?action=aperture_claim_owner',follow_redirects=False)
+                foreign = owner.post(post_url,headers={'Origin':'https://foreign.example'},data={'action':'aperture_claim_owner'},follow_redirects=False)
+                for response,code in [(refusal,405),(foreign,403)]:
+                    check(response.status_code==code and response.content==b'Request denied.'
+                          and 'no-store' in response.headers.get('cache-control','')
+                          and 'set-cookie' not in response.headers,
+                          'AUTH-24 MariaDB audit insert denied, generic HTTP '+str(code))
+                check(site.sql(denied)==prior and state()==snapshot
+                      and (site.tmp/'php.log').read_text().count('Aperture: request denied, audit unavailable.')==2,
+                      'AUTH-23/24 two fallback entries and unchanged business data')
+            finally:
+                site.sql("DROP TRIGGER audit_unavailable")
             admin=site.base+'/wp-admin/admin.php?page='
             # Exercise the unclaimed path as well as normal activation provisioning.
             check(site.sql("SELECT option_value FROM wp_options WHERE option_name='aperture_core_owner_id'") == '1',
@@ -779,7 +866,16 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             proof=(soup(r).xpath('//img[contains(@src,"aperture_action=proof")]') or [None])[0]
             check(proof is not None,'Client sees proof')
             unavailable_media(site.tmp/'private'/path,lambda:client.get(proof.get('src')),'Proof')
-            check(client.get(proof.get('src')).headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
+            foreign_proof = site.tmp/'private'/'proofs/p2/foreign.jpg'
+            foreign_proof.parent.mkdir(parents=True,exist_ok=True)
+            foreign_proof.write_bytes(b'synthetic private proof')
+            for key in ('proofs/p2/foreign.jpg',site.sql("SELECT original_rel_path FROM wp_aperture_assets WHERE id=1")):
+                with stored_value('assets',1,'derivative_rel_path',key):
+                    denial(client.get(proof.get('src')),'AUTH-05/18 proof rejects '+str(Path(key).parent),
+                           'storage_containment_denied',404)
+            proof_response=client.get(proof.get('src'))
+            private_headers(proof_response,'proof')
+            check(proof_response.headers.get('Content-Type')=='image/jpeg','Authenticated proof stream')
             anon=httpx.Client(trust_env=False,follow_redirects=True)
             check(not anon.get(proof.get('src')).headers.get('Content-Type','').startswith('image/'),'Anonymous proof denied')
             r=submit(client,r,'select',{'selected':'1','comment':'Fixture approval'})
@@ -810,6 +906,15 @@ with tempfile.TemporaryDirectory(prefix='ap-studio-') as temp:
             escape = site.tmp/'outside'
             escape.mkdir()
             final_path = root/site.sql("SELECT derivative_rel_path FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1")
+            final_id = site.sql("SELECT id FROM wp_aperture_assets WHERE asset_kind='final' AND project_id=1")
+            foreign_final = root/'finals/p2/build.jpg'
+            foreign_final.parent.mkdir(parents=True,exist_ok=True)
+            foreign_final.write_bytes(final_path.read_bytes())
+            for key in ('finals/p2/build.jpg',path):
+                with stored_value('assets',final_id,'derivative_rel_path',key):
+                    submit(owner,r,'aperture_release_project',follow=False)
+                    check(site.sql('SELECT COUNT(*) FROM wp_aperture_releases')=='0' and not (root/'archives').exists(),
+                          'AUTH-18 ZIP source rejects '+str(Path(key).parent)+' before archive creation')
             saved = final_path.with_suffix('.saved')
             final_path.rename(saved)
             try:
@@ -834,6 +939,14 @@ foreach (array('../p/file.jpg','/p/file.jpg','p//file.jpg','p/./file.jpg','p\\fi
 }
 echo 'denied';"""
             check(php(invalid)=='denied','Invalid private write keys denied')
+            bad_scope = r"""require 'wp-load.php';
+foreach (array(array(0,'archives'),array(-1,'archives'),array(1,'unknown'),array(1,'originals')) as [$id,$category]) {
+    $result = \ApertureCore\Security::resolve_project_path($id,$category,"$category/p$id/file.zip",false);
+    if (!is_wp_error($result) || 'storage_containment_denied' !== $result->get_error_code()) exit('accepted');
+}
+echo 'denied';"""
+            check(php(bad_scope)=='denied' and not archives.exists() and not (root/'unknown').exists(),
+                  'AUTH-18 invalid project and category refused before directory creation')
             r=submit(owner,r,'aperture_release_project',follow=False)
             check(site.sql('SELECT status FROM wp_aperture_projects')=='released','Gallery released')
             grant=issued_link(owner,r,pr+'&tab=release','delivery')
@@ -845,6 +958,7 @@ echo 'denied';"""
             r=submit(client,r,'continue')
             old.extend((grant_id,grant,client.cookies['aperture_session']))
             download=submit(client,r,'download_zip')
+            private_headers(download,'ZIP download')
             check(download.headers.get('Content-Type')=='application/zip','Authenticated ZIP delivery')
             with ZipFile(io.BytesIO(download.content)) as z:check(z.namelist()==['final.jpg'] and z.testzip() is None,'ZIP contains exactly the approved final')
             check(site.sql("SELECT reason_code FROM wp_aperture_audit WHERE action_key='portal.download' AND outcome='commit' ORDER BY id").splitlines()

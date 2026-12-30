@@ -8,7 +8,7 @@ A studio owner can delegate work on a particular shoot without delegating contro
 
 ### Request boundary
 
-Keep transport enforcement on HTTP entrypoints so activation, CLI and maintenance can run without an HTTP request. Portal dispatch runs before WordPress canonical redirects. Use `is_ssl()` and configure TLS termination in WordPress. The HTTP exception requires explicit opt-in, the local environment, an allowed loopback peer and a loopback Host matching the configured home origin including its effective port.
+Use `transport` as the canonical audit reason for HTTP refusals. Keep transport enforcement on HTTP entrypoints so activation, CLI and maintenance can run without an HTTP request. Portal dispatch runs before WordPress canonical redirects. Use `is_ssl()` and configure TLS termination in WordPress. The HTTP exception requires explicit opt-in, the local environment, an allowed loopback peer and a loopback Host matching the configured home origin including its effective port.
 
 Require positive evidence of same origin for portal and authenticated Studio form submissions. Compare scheme, host and port. Use Referer only when Origin is absent. A [no-referrer form can send a null Origin](https://fetch.spec.whatwg.org/#append-a-request-origin-header). Accept that case only with no Referer, an exact request authority match and `Sec-Fetch-Site: same-origin`. A same-site sibling fails. Clients that omit all provenance must supply a valid Origin. This check complements nonce verification.
 
@@ -70,4 +70,4 @@ Compare findings by file, enclosing method, rule identifier, message and count. 
 
 ## Portal authorization
 
-The [Step 3 addendum](0019-portal-binding-addendum.md) specifies how sessions retain their original grant and release on schema 1.0.0. The [Step 4 addendum](0019-client-csrf-addendum.md) covers submitted client CSRF tokens. The [Step 5 addendum](0019-private-delivery-addendum.md) covers private link presentation, file containment and allowance claims. The schema verifier and pending-operation pause remain in force.
+The [Step 3 addendum](0019-portal-binding-addendum.md) specifies how sessions retain their original grant and release on schema 1.0.0. The [Step 4 addendum](0019-client-csrf-addendum.md) covers submitted client CSRF tokens. The [Step 5 addendum](0019-private-delivery-addendum.md) covers private link presentation, file containment and allowance claims. The [Step 6 addendum](0019-local-https-addendum.md) records project and category checks, local HTTPS evidence and remaining host validation. The schema verifier and pending-operation pause remain in force.

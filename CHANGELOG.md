@@ -4,6 +4,7 @@ Version history. See the [decision records](docs/wiki/readme.md#decision-records
 
 ## Unreleased · Studio
 
+- Block proofs, finals and ZIPs stored under the wrong project or media category. A mismatch between the release manifest and the final image leaves the download allowance intact.
 - Show private invitation and delivery links only when issued. Copy the link before leaving the confirmation page. Invitation email continues as before.
 - Reject missing or linked private files before spending a download. Record when a transfer starts, since a client can disconnect before it finishes.
 

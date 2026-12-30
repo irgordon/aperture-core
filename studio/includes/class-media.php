@@ -102,7 +102,7 @@ final class Media {
 		$derivative_key = sprintf( '%s/p%d/%s.%s', $deriv_folder, $project_id, bin2hex( random_bytes( 16 ) ), $deriv_ext );
 
 		$orig_dest  = Security::resolve_contained_path( $orig_key, false );
-		$deriv_dest = Security::resolve_contained_path( $derivative_key, false );
+		$deriv_dest = Security::resolve_project_path( $project_id, $deriv_folder, $derivative_key, false );
 		if ( is_wp_error( $orig_dest ) ) {
 			return $orig_dest;
 		}
@@ -311,7 +311,7 @@ final class Media {
 
 		foreach ( $final_assets as $asset ) {
 			$key  = (string) $asset->derivative_rel_path;
-			$file = self::open_private_file( $key );
+			$file = self::open_private_file( $project_id, 'finals', $key );
 			if ( null === $file ) {
 				return new \WP_Error( 'media_unavailable', __( 'Protected asset file is unavailable.', 'aperture-core' ) );
 			}
@@ -336,7 +336,7 @@ final class Media {
 		}
 
 		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.zip', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
-		$zip_dest = Security::resolve_contained_path( $zip_rel, false );
+		$zip_dest = Security::resolve_project_path( $project_id, 'archives', $zip_rel, false );
 		if ( is_wp_error( $zip_dest ) ) {
 			return $zip_dest;
 		}
@@ -369,11 +369,13 @@ final class Media {
 	/**
 	 * Bind the opened descriptor to the checked directory entry.
 	 *
-	 * @param string $key Relative storage key.
+	 * @param int    $project_id Authorized project.
+	 * @param string $category   Expected media directory.
+	 * @param string $key        Relative storage key.
 	 * @return array{handle:\SplFileObject,size:positive-int}|null
 	 */
-	public static function open_private_file( string $key ): ?array {
-		$path = Security::resolve_contained_path( $key );
+	public static function open_private_file( int $project_id, string $category, string $key ): ?array {
+		$path = Security::resolve_project_path( $project_id, $category, $key );
 		if ( is_wp_error( $path ) || ! is_readable( $path ) ) {
 			return null;
 		}

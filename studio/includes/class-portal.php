@@ -866,9 +866,9 @@ final class Portal {
 			Security::deny( 'revision_mismatch', 404 );
 		}
 
-		$file = Media::open_private_file( (string) $asset->derivative_rel_path );
+		$file = Media::open_private_file( (int) self::field( $project, 'id' ), 'proofs', self::field( $asset, 'derivative_rel_path' ) );
 		if ( null === $file ) {
-			Security::deny( 'media_unavailable', 404 );
+			Security::deny( 'storage_containment_denied', 404 );
 		}
 
 		Media::stream_private_file(
@@ -1545,13 +1545,13 @@ final class Portal {
 				'final'
 			)
 		);
-		if ( ! is_object( $asset ) ) {
-			Security::deny( 'project_scope_denied' );
+		if ( ! is_object( $asset ) || self::field( $asset, 'derivative_rel_path' ) !== $match['derivative_rel_path'] ) {
+			Security::deny( 'manifest_mismatch', 404 );
 		}
 
-		$file = Media::open_private_file( $match['derivative_rel_path'] );
+		$file = Media::open_private_file( (int) self::field( $project, 'id' ), 'finals', $match['derivative_rel_path'] );
 		if ( null === $file ) {
-			Security::deny( 'media_unavailable', 404 );
+			Security::deny( 'storage_containment_denied', 404 );
 		}
 
 		if ( ! self::claim_download( $release ) ) {
@@ -1579,14 +1579,13 @@ final class Portal {
 		$release = self::gate_download( $context );
 		$project = $context['project'];
 
-		if ( '' === (string) $release->zip_rel_path ) {
-			Security::audit( 'client:' . (int) $context['client']->id, 'portal.download', 'project:' . (int) $project->id, 'deny', 'zip_missing' );
-			self::redirect_with_message( 'err_download' );
+		if ( self::field( $release, 'project_id' ) !== self::field( $project, 'id' ) ) {
+			Security::deny( 'manifest_mismatch', 404 );
 		}
 
-		$file = Media::open_private_file( (string) $release->zip_rel_path );
+		$file = Media::open_private_file( (int) self::field( $project, 'id' ), 'archives', self::field( $release, 'zip_rel_path' ) );
 		if ( null === $file ) {
-			Security::deny( 'media_unavailable', 404 );
+			Security::deny( 'storage_containment_denied', 404 );
 		}
 
 		if ( ! self::claim_download( $release ) ) {
