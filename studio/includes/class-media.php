@@ -16,7 +16,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Media {
 
-	public const MAX_PIXELS    = 25_000_000; // 25 MP pixel budget for shared hosting memory protection
+	public const MAX_PIXELS    = 64_000_000; // Hard ceiling. The default is 25 MP.
 	public const MAX_ZIP_BYTES = 67_108_864; // 64 MB archive cap for synchronous shared-host ZIP builds
 
 	private const ALLOWED_MIMES = array(
@@ -24,6 +24,82 @@ final class Media {
 		'image/png'  => 'png',
 		'image/tiff' => 'tif',
 	);
+
+	/**
+	 * Apply host limits even when the owner chooses a larger Studio allowance.
+	 *
+	 * @return array{bytes:int,pixels:int}
+	 */
+	public static function upload_limits(): array {
+		$settings = Security::settings();
+		$mb       = filter_var( $settings['max_upload_mb'] ?? null, FILTER_VALIDATE_INT );
+		$mp       = filter_var( $settings['max_upload_mp'] ?? null, FILTER_VALIDATE_INT );
+		return array(
+			'bytes'  => min( max( 1, min( 64, is_int( $mb ) ? $mb : 10 ) ) * 1048576, wp_max_upload_size() ),
+			'pixels' => max( 1, min( self::MAX_PIXELS / 1000000, is_int( $mp ) ? $mp : 25 ) ) * 1000000,
+		);
+	}
+
+	/**
+	 * Leave space for WordPress, encoding and cleanup. Even an unlimited PHP
+	 * configuration must not give one shared-host request an unbounded budget.
+	 */
+	private static function image_budget(): int {
+		$raw   = ini_get( 'memory_limit' );
+		$limit = '-1' === $raw ? 256 * 1048576 : wp_convert_hr_to_bytes( (string) $raw );
+		return max( 0, min( $limit, 512 * 1048576 ) - memory_get_usage( true ) - 16 * 1048576 );
+	}
+
+	/**
+	 * Resolve only an exact, previously committed upload. The indexed project
+	 * assets and audit subjects avoid scanning unrelated clients' receipts.
+	 *
+	 * @param int    $project_id Project scope.
+	 * @param int    $revision   Nonce-bound round.
+	 * @param string $kind       Proof or final.
+	 * @param int    $parent_id  Matched proof.
+	 * @param string $operation  Browser operation ID.
+	 * @param string $sha256     Original file digest.
+	 * @param string $label      Sanitized filename.
+	 * @return int|\WP_Error Zero means no receipt.
+	 */
+	private static function committed_upload( int $project_id, int $revision, string $kind, int $parent_id, string $operation, string $sha256, string $label ): int|\WP_Error {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Always check durable receipts, including after waiting for the project lock.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT a.id, a.proofing_revision, a.asset_kind, a.parent_asset_id, a.sha256_hex, a.display_label, r.actor_ref
+				FROM %i a JOIN %i r ON r.subject_ref = CONCAT('asset:', a.id)
+				WHERE a.project_id = %d AND r.action_key = 'asset.upload' AND r.outcome = 'commit'
+				AND r.correlation_id = %s LIMIT 2",
+				Schema::table( 'assets' ),
+				Schema::table( 'audit' ),
+				$project_id,
+				$operation
+			)
+		);
+		if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
+			return new \WP_Error( 'receipt_unavailable' );
+		}
+		if ( array() === $rows ) {
+			return 0;
+		}
+		$row = $rows[0];
+		$id  = is_object( $row ) ? filter_var( $row->id ?? null, FILTER_VALIDATE_INT ) : false;
+		if ( 1 !== count( $rows ) || ! is_object( $row ) || ! is_int( $id ) || $id < 1
+			|| ( $row->actor_ref ?? null ) !== 'user:' . get_current_user_id()
+			|| ( $row->proofing_revision ?? null ) !== (string) $revision
+			|| ( $row->asset_kind ?? null ) !== $kind || ( $row->parent_asset_id ?? null ) !== (string) $parent_id
+			|| ( $row->sha256_hex ?? null ) !== $sha256 || ( $row->display_label ?? null ) !== $label ) {
+			return new \WP_Error( 'operation_conflict' );
+		}
+		return $id;
+	}
 
 	/**
 	 * Validate, store untouched original privately, and generate metadata-stripped derivative
@@ -35,6 +111,8 @@ final class Media {
 	 * @param array  $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
 	 * @param int    $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
 	 * @param string $expected_sha256 Optional expected SHA-256 hex digest to verify against.
+	 * @param string $operation       Optional stable queue operation ID.
+	 * @param bool   $reconciled      True when returning a previous receipt.
 	 * @return int|\WP_Error New asset ID, or an error.
 	 */
 	public static function ingest_upload(
@@ -43,7 +121,9 @@ final class Media {
 		string $kind,
 		array $file,
 		int $parent_asset_id = 0,
-		string $expected_sha256 = ''
+		string $expected_sha256 = '',
+		string $operation = '',
+		bool &$reconciled = false
 	): int|\WP_Error {
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) ) {
 			return new \WP_Error( 'bad_kind', __( 'Invalid asset category.', 'aperture-core' ) );
@@ -51,7 +131,7 @@ final class Media {
 
 		$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
 		if ( UPLOAD_ERR_OK !== $err ) {
-			return new \WP_Error( 'upload_error', sprintf( /* translators: %d: PHP upload error code. */ __( 'Upload failed with PHP code %d.', 'aperture-core' ), $err ) );
+			return new \WP_Error( in_array( $err, array( UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE ), true ) ? 'size_limit' : 'upload_error', sprintf( /* translators: %d: PHP upload error code. */ __( 'Upload failed with PHP code %d.', 'aperture-core' ), $err ) );
 		}
 
 		$tmp_name = (string) ( $file['tmp_name'] ?? '' );
@@ -60,10 +140,10 @@ final class Media {
 		}
 
 		$settings  = Security::settings();
-		$max_bytes = max( 1, min( 32, (int) $settings['max_upload_mb'] ) ) * 1024 * 1024;
+		$limits    = self::upload_limits();
 		$byte_size = (int) filesize( $tmp_name );
-		if ( 0 >= $byte_size || $byte_size > $max_bytes ) {
-			return new \WP_Error( 'size_limit', sprintf( /* translators: %d: Maximum upload size in megabytes. */ __( 'File exceeds the %d MB studio limit.', 'aperture-core' ), (int) $settings['max_upload_mb'] ) );
+		if ( 0 >= $byte_size || $byte_size > $limits['bytes'] ) {
+			return new \WP_Error( 'size_limit', __( 'This file exceeds the current upload limit.', 'aperture-core' ) );
 		}
 
 		$finfo = new \finfo( FILEINFO_MIME_TYPE );
@@ -80,6 +160,19 @@ final class Media {
 			return new \WP_Error( 'checksum_mismatch', __( 'File SHA-256 checksum did not match expected value.', 'aperture-core' ) );
 		}
 
+		$ext       = self::ALLOWED_MIMES[ $mime ];
+		$raw_label = sanitize_file_name( (string) ( $file['name'] ?? ( 'image.' . $ext ) ) );
+		$label     = substr( '' !== $raw_label ? $raw_label : ( 'image.' . $ext ), 0, 180 );
+		if ( '' !== $operation ) {
+			// The existing binder validates the same 16-hex operation format and sets only the request correlation ID.
+			Security::bind_payment_operation( $operation );
+			$prior = self::committed_upload( $project_id, $revision, $kind, $parent_asset_id, $operation, $sha256, $label );
+			if ( 0 !== $prior ) {
+				$reconciled = is_int( $prior );
+				return $prior;
+			}
+		}
+
 		$dims = @getimagesize( $tmp_name );
 		if ( ! is_array( $dims ) || 0 >= $dims[0] || 0 >= $dims[1] ) {
 			return new \WP_Error( 'corrupt_image', __( 'Image dimensions could not be verified.', 'aperture-core' ) );
@@ -87,15 +180,21 @@ final class Media {
 
 		$width  = (int) $dims[0];
 		$height = (int) $dims[1];
-		if ( self::MAX_PIXELS < ( $width * $height ) ) {
-			return new \WP_Error( 'pixel_budget', __( 'Image exceeds the 25-megapixel shared-hosting safety budget. Resize locally before uploading.', 'aperture-core' ) );
+		if ( $limits['pixels'] < ( $width * $height ) ) {
+			return new \WP_Error( 'pixel_budget', __( 'Image exceeds the studio pixel budget. Resize locally before uploading.', 'aperture-core' ) );
 		}
 
 		if ( 'image/tiff' === $mime && ! imagick_tiff_available() ) {
 			return new \WP_Error( 'tiff_unsupported', __( 'TIFF processing is unavailable; export JPEG or PNG locally before uploading.', 'aperture-core' ) );
 		}
 
-		$ext            = self::ALLOWED_MIMES[ $mime ];
+		// GD keeps both rasters alive while resampling. Allow 50% extra for codec overhead.
+		$scale = 'proof' === $kind ? min( 1, 1800 / max( $width, $height ) ) : 1;
+		$work  = ( $width * $height + ceil( $width * $scale ) * ceil( $height * $scale ) ) * 6;
+		if ( $work > self::image_budget() ) {
+			return new \WP_Error( 'insufficient_memory' );
+		}
+
 		$orig_key       = sprintf( 'originals/p%d/%s.%s', $project_id, bin2hex( random_bytes( 16 ) ), $ext );
 		$deriv_ext      = 'proof' === $kind ? 'jpg' : $ext;
 		$deriv_folder   = 'proof' === $kind ? 'proofs' : 'finals';
@@ -110,14 +209,12 @@ final class Media {
 			return $deriv_dest;
 		}
 
-		$raw_label = sanitize_file_name( (string) ( $file['name'] ?? ( 'image.' . $ext ) ) );
-		$label     = substr( '' !== $raw_label ? $raw_label : ( 'image.' . $ext ), 0, 180 );
-		$actor     = 'user:' . get_current_user_id();
-		$is_proof  = 'proof' === $kind;
-		$output    = $is_proof ? 'image/jpeg' : $mime;
-		$keep      = false;
-		$original  = false;
-		$copy      = false;
+		$actor    = 'user:' . get_current_user_id();
+		$is_proof = 'proof' === $kind;
+		$output   = $is_proof ? 'image/jpeg' : $mime;
+		$keep     = false;
+		$original = false;
+		$copy     = false;
 		try {
 			// Exclusive keys are private and undiscoverable until their row commits.
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.PHP.NoSilencedErrors.Discouraged -- Local upload streams require native descriptors and redacted open failures.
@@ -167,8 +264,9 @@ final class Media {
 			}
 
 			$id      = 0;
+			$prior   = 0;
 			$outcome = Security::transaction(
-				static function ( string $token ) use ( $project_id, $revision, $kind, $parent_asset_id, $label, $output, $orig_key, $derivative_key, $size, $sha256, $width, $height, $actor, $original, $copy, $deriv_folder, $byte_size, &$id ): bool {
+				static function ( string $token ) use ( $project_id, $revision, $kind, $parent_asset_id, $label, $output, $orig_key, $derivative_key, $size, $sha256, $width, $height, $actor, $original, $copy, $deriv_folder, $byte_size, $operation, &$prior, &$id ): bool {
 					/**
 					 * WordPress connection.
 					 *
@@ -179,6 +277,13 @@ final class Media {
 						|| null === self::owned_file( $project_id, 'originals', $orig_key, $original, $byte_size )
 						|| null === self::owned_file( $project_id, $deriv_folder, $derivative_key, $copy, $size ) ) {
 						return false;
+					}
+					if ( '' !== $operation ) {
+						// This is the first consistent read after locking the project. A competing upload may have committed while we staged.
+						$prior = self::committed_upload( $project_id, $revision, $kind, $parent_asset_id, $operation, $sha256, $label );
+						if ( 0 !== $prior ) {
+							return false;
+						}
 					}
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Guard the catalog insert against connection replay.
 					$written = $wpdb->query(
@@ -206,6 +311,11 @@ final class Media {
 					return 1 === $written && Security::statement_ok() && $id > 0 && Security::audit( $actor, 'asset.upload', 'asset:' . $id, 'commit', $kind, $token );
 				}
 			);
+			if ( 0 !== $prior ) {
+				// Discard only this attempt's two files in finally.
+				$reconciled = is_int( $prior );
+				return $prior;
+			}
 			if ( Security::COMMITTED === $outcome ) {
 				$keep = true;
 				return $id;
@@ -371,8 +481,25 @@ final class Media {
 		string $watermark_text
 	): true|\WP_Error {
 		if ( class_exists( \Imagick::class ) && 'image/tiff' === $mime ) {
+			$original_limits = array();
 			try {
-				$img = new \Imagick( $src_path );
+				$budget = self::image_budget();
+				$caps   = array(
+					\Imagick::RESOURCETYPE_MEMORY => $budget,
+					\Imagick::RESOURCETYPE_AREA   => min( self::upload_limits()['pixels'], intdiv( $budget, 8 ) ),
+					\Imagick::RESOURCETYPE_MAP    => 0,
+					\Imagick::RESOURCETYPE_DISK   => 0,
+				);
+				foreach ( $caps as $type => $cap ) {
+					$current = \Imagick::getResourceLimit( $type );
+					if ( $current > $cap ) {
+						$original_limits[ $type ] = $current;
+						if ( ! \Imagick::setResourceLimit( $type, $cap ) ) {
+							return new \WP_Error( 'imagick_failed' );
+						}
+					}
+				}
+				$img = new \Imagick( $src_path . '[0]' );
 				$img->stripImage();
 				if ( $is_proof ) {
 					$img->thumbnailImage( 1800, 1800, true );
@@ -390,6 +517,11 @@ final class Media {
 				return $saved ? true : new \WP_Error( 'imagick_failed' );
 			} catch ( \Throwable ) {
 				return new \WP_Error( 'imagick_failed', __( 'Failed to process TIFF image safely.', 'aperture-core' ) );
+			} finally {
+				unset( $img );
+				foreach ( $original_limits as $type => $limit ) {
+					\Imagick::setResourceLimit( $type, $limit );
+				}
 			}
 		}
 
