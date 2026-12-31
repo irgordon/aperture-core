@@ -12,13 +12,16 @@ Keep integrations optional.
 
 ## 0.1.0 — Projects and private session pages
 
-Agree on the schema, stage transitions and access credential in a decision
-record before implementation. Support manual inquiry entry, client and project
-management, a private cover image with a focal point and invitation links.
+Manage clients and projects from inquiry through manual booking. Support
+agreement and deposit confirmations or explicit booking waivers, an optional
+private cover with a focal point and expiring invitations.
 
-**Done when** the photographer can create a project and share its invitation
-by email. Both address formats show the correct cover and stage. Revoked or
-expired access fails and no photograph has a public URL.
+**Done when** the photographer can confirm a booking under the
+[booking rules](INVARIANTS.md), send or replace an invitation through
+`wp_mail()` and copy it once for manual sharing. Both address formats show
+the correct cover and stage. Clients can paste the code without JavaScript.
+Revoked and expired credentials fail for pages and covers. No photograph
+has a public URL.
 
 ## 0.2.0 — Proof uploads and viewer
 
@@ -36,13 +39,14 @@ their selection.
 **Done when** submission freezes a numbered revision. Only the photographer
 can reopen selections, preserving the previous revision.
 
-## 0.4.0 — Booking and payments
+## 0.4.0 — Invoices and payments
 
-Record the agreement, deposit, invoice reference, hosted payment link and
-manual payment confirmations. Show clients their outstanding balance.
+Add agreement and invoice references, a hosted payment link and payment
+amounts. Keep booking waivers separate from payments received.
 
-**Done when** the photographer can confirm a booking under the
-[booking rules](INVARIANTS.md) and reconcile the balance without an API connection.
+**Done when** the photographer can reconcile deposits, payments and the
+outstanding balance without an API connection. Clients can see the balance
+and follow the hosted invoice link.
 
 ## 0.5.0 — Delivery and closeout
 

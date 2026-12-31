@@ -16,14 +16,16 @@ Use GitHub's private vulnerability reporting. Do not open a public issue.
 
 - Store covers and proofs in a private directory outside every public web root (including WordPress subdirectories).
 - Stream authorized images through PHP after checking session access and confirming the resolved file path stays inside the active session's folder.
-- Strip private camera metadata (EXIF, GPS coordinates, XMP, IPTC, comments, and embedded thumbnails) from client-visible proofs while preserving image clarity and intended sRGB color profiles.
+- Strip private camera metadata (EXIF, GPS coordinates, XMP, IPTC, comments, and embedded thumbnails) from client-visible covers and proofs while preserving image clarity and intended sRGB color profiles.
 
 ## Access Control & State Changes
 
 - Require WordPress capability checks, same-origin validation, and action-specific nonces on every `wp-admin` mutation.
-- Store only cryptographic hashes of client access tokens.
+- Require `manage_options` for Projects, Clients and Settings, including their handlers.
+- Store only cryptographic hashes of invitation codes. The link and printable code carry the same secret.
+- Validate the signed browser cookie against the current project on every private page, cover and authenticated action. Reject closed projects, expired or revoked access and replaced credentials.
 - A session slug identifies a session and grants nothing. Access requires a random, revocable, expiring credential.
-- Require a session-bound CSRF token and a matching `Origin` on client mutations.
+- Require a session-bound CSRF token and an exact matching `Origin` on client mutations. Bind invitation exchange to a pre-authentication cookie. Set `Referrer-Policy: same-origin` on form pages.
 - Freeze client selection submissions into numbered revisions so approved picks and notes stay accurate during editing and billing.
 
 ## Agreements and payments

@@ -24,7 +24,8 @@ components, stages, links and storage rules describe the intended design.
 
 A **project** in the photographer’s dashboard and a **session** in the plugin
 refer to the same record. One client can have several projects. Each project
-has its own reference, private access and history.
+has its own reference, private access and history. See the
+[project schema and access decision](adr/0004-project-records-session-lifecycle-and-private-access.md).
 
 - **Planning** covers the client, inquiry source and reference, session type, date and location.
 - **Booking** tracks agreement status, confirmation date, invoice ID, replaceable payment link, deposit, total, payments and outstanding balance.
@@ -63,6 +64,7 @@ The photographer records any separate full-resolution delivery.
 | --- | --- | --- |
 | `portal.home` | `clients.<domain>/` | `<home>/clients/` |
 | `session.view` | `/session/{slug}` | `/clients/session/{slug}` |
+| `session.cover` | `/session/{slug}/cover` | `/clients/session/{slug}/cover` |
 | `session.media` | `/session/{slug}/media/{id}` | `/clients/session/{slug}/media/{id}` |
 | `session.action` | `/session/{slug}/action` | `/clients/session/{slug}/action` |
 
@@ -74,7 +76,7 @@ Both entry points resolve to a single WordPress installation without WordPress M
 | --- | --- |
 | `inquiry` | Await confirmation |
 | `proposed` | Review agreement |
-| `booking_pending` | Sign the agreement and pay the required deposit |
+| `booking_pending` | Complete any outstanding agreement or deposit requirements |
 | `booked` | Review details |
 | `proofs_ready` | Select favorites |
 | `selection_submitted` | Await review |
