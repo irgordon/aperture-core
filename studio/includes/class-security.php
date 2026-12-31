@@ -454,7 +454,6 @@ final class Security {
 			'invite_days'      => 14,
 			'release_days'     => 14,
 			'max_downloads'    => 5,
-			'max_zip_mb'       => 128,
 			'retention_days'   => 90,
 			'contact_revision' => 1,
 		);

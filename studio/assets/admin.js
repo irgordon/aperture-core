@@ -500,6 +500,10 @@
 		item.state( 'uploading', 'Uploading' );
 		const data = new FormData( item.form );
 		data.set( 'assets[]', item.file );
+		data.delete( 'workstation_prepared' );
+		if ( item.prepared ) {
+			data.set( 'workstation_prepared', '1' );
+		}
 		data.set( 'response_format', 'json' );
 		data.set( 'upload_operation', item.operation );
 		if ( item.expectedFinal !== undefined ) {
@@ -591,7 +595,7 @@
 			finals.set( id, { name: proof.alt, label: target, cell: match.cells[ 1 ], form, limits, add } );
 		}
 
-		function add( file, batchList ) {
+		function add( file, batchList, prepared = form.elements.workstation_prepared.checked ) {
 			const row = element( 'li', '' );
 			const label = element( 'span', '', file.name );
 			const warning = element( 'small', '' );
@@ -629,7 +633,7 @@
 			names.add( file.name.toLowerCase() );
 			const operation = Array.from( crypto.getRandomValues( new Uint8Array( 8 ) ),
 				function ( byte ) { return byte.toString( 16 ).padStart( 2, '0' ); } ).join( '' );
-			const item = { form, file, operation, progress, row, warning, state };
+			const item = { form, file, operation, progress, row, warning, state, prepared };
 			if ( match ) {
 				// Freeze the reviewed slot for this operation, including retries.
 				item.expectedFinal = match.cells[ 1 ].dataset.assetId;
@@ -680,7 +684,8 @@
 	if ( ! panel || ! finals.size ) {
 		return;
 	}
-	const picker = panel.querySelector( 'input' );
+	const picker = panel.querySelector( 'input[type=file]' );
+	const prepared = panel.querySelector( '[name=workstation_prepared]' );
 	const review = panel.querySelector( '.ap-review' );
 	const results = panel.querySelector( '.ap-batch-progress' );
 	const start = panel.querySelector( '.ap-batch-footer button' );
@@ -751,7 +756,7 @@
 			skip.setAttribute( 'aria-label', 'Skip ' + file.name );
 			const select = choices.cloneNode( true );
 			select.setAttribute( 'aria-label', 'Proof for ' + file.name );
-			const entry = { file, row, note, select, reason: 'No matching filename' };
+			const entry = { file, row, note, select, prepared: prepared.checked, reason: 'No matching filename' };
 			const id = byName.get( stem( file.name ) );
 			if ( ! file.size || file.size > maxBytes ) {
 				select.disabled = true;
@@ -788,7 +793,7 @@
 			return;
 		}
 		for ( const entry of batch ) {
-			finals.get( entry.select.value ).add( entry.file, results );
+			finals.get( entry.select.value ).add( entry.file, results, entry.prepared );
 			entry.row.remove();
 			entries.delete( entry );
 		}

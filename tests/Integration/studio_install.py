@@ -5,7 +5,7 @@ from zipfile import ZipFile
 import hashlib, hmac
 import httpx
 from lxml import html
-from PIL import Image
+from PIL import Image, ImageCms
 import numpy as np
 here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here))
@@ -420,8 +420,8 @@ def replacement_matrix(old):
                'AUTH-08 Release 1 bearer cannot exchange for Release 2','invalid_grant')
     site.sql(f'UPDATE wp_aperture_tokens SET revoked_at=UTC_TIMESTAMP() WHERE id={grant_id}')
 
-def delivery_matrix(owner, admin):
-    """One synthetic five-final gallery exercises both sides of the former 64 MiB ceiling."""
+def delivery_matrix(owner, admin, php):
+    """Exercise the exclusive shared-host ceiling using a disposable five-final gallery."""
     submit(owner,owner.get(admin+'aperture-project-new'),'aperture_create_project',
            {'title':'Delivery preview','client_name':'ZIP Test','client_email':'zip@example.org',
             'payment_required':'0','base_price':'0.00','included_count':'5'})
@@ -432,7 +432,7 @@ def delivery_matrix(owner, admin):
     files = [('assets[]',(f'p{i}.jpg',small.getvalue(),'image/jpeg')) for i in range(5)]
     submit(owner,owner.get(detail+'proofs'),'aperture_upload_assets',files=files)
     ids = list(map(int,site.sql(f"SELECT id FROM wp_aperture_assets WHERE project_id={pid} ORDER BY id").splitlines()))
-    check(len(ids)==5,'Five proofs for the large archive fixture')
+    check(len(ids)==5,'Five proofs for the ZIP boundary fixture')
     site.sql("INSERT INTO wp_aperture_approvals (project_id,proofing_revision,selected_asset_ids_json,selected_count,"
              f"total_price_cents,currency,approved_at) VALUES ({pid},1,'{json.dumps(ids)}',5,0,'USD',UTC_TIMESTAMP());"
              f"UPDATE wp_aperture_projects SET status='approved' WHERE id={pid}")
@@ -442,38 +442,78 @@ def delivery_matrix(owner, admin):
         fields = {i.get('name'):i.get('value','') for i in form.xpath('.//input[@type="hidden"]')}
         owner.post(form.get('action'),headers={'Origin':site.base},data=fields,
                    files={'assets[]':(name,small.getvalue(),'image/jpeg')})
-    # Generate one high-entropy JPEG once. Only the synthetic delivery derivatives grow.
-    data = io.BytesIO()
-    Image.fromarray(np.random.default_rng(5).integers(0,256,(3000,4000,3),dtype=np.uint8)).save(data,'JPEG',quality=98)
-    size = data.tell()
     finals = f"FROM wp_aperture_assets WHERE project_id={pid} AND asset_kind='final'"
-    keys = site.sql('SELECT derivative_rel_path '+finals).splitlines()
-    check(len(keys)==5 and 64*2**20 < size*len(keys) < 128*2**20,'Five valid JPEG finals above 64 MiB')
-    for key in keys:
-        (site.tmp/'private'/key).write_bytes(data.getbuffer())
-    site.sql(f"UPDATE wp_aperture_assets SET byte_size={size} WHERE project_id={pid} AND asset_kind='final'")
-    def budget(mib):
-        submit(owner,owner.get(admin+'aperture-settings'),'aperture_save_settings',{'max_zip_mb':str(mib)})
+    keys = site.sql('SELECT derivative_rel_path '+finals+' ORDER BY id').splitlines()
+    check(len(keys)==5, 'Five matched finals for ZIP boundary fixture')
+    original = [(site.tmp/'private'/key).read_bytes() for key in keys]
+    ceiling = 12*1024**2
+    probe = r"""require 'wp-load.php';
+$id = """+str(pid)+r""";
+$rows = $GLOBALS['wpdb']->get_results("SELECT derivative_rel_path FROM wp_aperture_assets WHERE project_id=$id AND asset_kind='final' ORDER BY id");
+$entries = [];
+foreach ($rows as $i => $row) {
+    $file = \ApertureCore\Media::open_private_file($id,'finals',$row->derivative_rel_path);
+    $entries[] = ['derivative_rel_path'=>$row->derivative_rel_path, 'archive_entry_name'=>"fixture-$i.jpg", 'byte_size'=>$file['size'], 'mime_type'=>'image/jpeg'];
+}
+$result = \ApertureCore\Media::build_release_zip($id,1,$entries);
+if (is_wp_error($result)) exit($result->get_error_code());
+wp_delete_file($result['handle']->getPathname());
+echo 'accepted';
+"""
+    def resize(total):
+        extra = total - sum(map(len, original))
+        data = list(original)
+        # Embed valid JPEG padding segments for the synthetic archive-size fixture.
+        each, remainder = divmod(extra, len(keys))
+        for i, (key, photo) in enumerate(zip(keys, original)):
+            padding = bytearray()
+            left = each + (i < remainder)
+            while left:
+                frame = min(left, 65537)
+                if 0 < left - frame < 4:
+                    frame -= 4
+                padding += b'\xff\xef' + (frame-2).to_bytes(2,'big') + b'\0'*(frame-4)
+                left -= frame
+            data[i] = photo[:2] + padding + photo[2:]
+            (site.tmp/'private'/key).write_bytes(data[i])
+        return data
+    php("require 'wp-load.php'; $s=get_option('aperture_core_settings'); $s['max_zip_mb']=512; update_option('aperture_core_settings',$s);")
+    check('Under 12 MiB' in owner.get(admin+'aperture-settings').text
+          and not soup(owner.get(admin+'aperture-settings')).xpath('//input[@name="max_zip_mb"]'),
+          'Legacy archive option is retired in Settings')
+    for total in (ceiling, ceiling+1):
+        resize(total)
+        blocked = owner.get(detail+'release')
+        check(not soup(blocked).xpath('//input[@name="plan_hash"]')
+              and soup(blocked).xpath('//input[@value="aperture_fulfill_manually"]')
+              and php(probe)=='zip_budget_exceeded',
+              f'ZIP input {total} refused before staging; partial or oversized work can be handled manually')
+    resize(ceiling-1)
+    page = owner.get(detail+'release')
+    refused = submit(owner,page,'aperture_release_project',follow=False)
+    archives = site.tmp/'private'/'archives'/f'p{pid}'
+    check('zip_budget_exceeded' in refused.headers.get('location','') and not list(archives.glob('*'))
+          and site.sql(f'SELECT COUNT(*) FROM wp_aperture_releases WHERE project_id={pid}')=='0',
+          'ZIP overhead crosses the ceiling, cleans up staging and issues no release')
+    data = resize(ceiling-4096)
+    # Keep the synthetic derivative lengths consistent for the final file inventory.
+    for key, photo in zip(keys, data):
+        site.sql(f"UPDATE wp_aperture_assets SET byte_size={len(photo)} WHERE project_id={pid} AND derivative_rel_path='{key}'")
     page = owner.get(detail+'release')
     names = soup(page).xpath('//*[@class="ap-archive-name"]/text()')
     check(names==['same.jpg','same-2.jpg','same-2-2.jpg','Same-3.jpg','other.jpg'],
           'Preview disambiguates duplicate, pre-suffixed and mixed-case filenames in approval order')
-    budget(64)
-    blocked = owner.get(detail+'release')
-    refused = submit(owner,page,'aperture_release_project',follow=False)
-    check('exceed the ZIP input limit' in blocked.text and not soup(blocked).xpath('//input[@name="plan_hash"]')
-          and 'zip_budget_exceeded' in refused.headers.get('location','')
-          and site.sql(f'SELECT COUNT(*) FROM wp_aperture_releases WHERE project_id={pid}')=='0',
-          'Lower ZIP budget blocks preview action and previously issued form before packaging')
-    budget(128)
-    submit(owner,owner.get(detail+'release'),'aperture_release_project',follow=False)
+    reply = submit(owner,page,'aperture_release_project',follow=False)
+    link = soup(reply).xpath('//textarea[@id="client-link"]/text()')[0]
     releases = f'FROM wp_aperture_releases WHERE project_id={pid}'
-    key = site.sql('SELECT zip_rel_path '+releases)
     manifest = json.loads(site.sql('SELECT manifest_json '+releases))
-    with ZipFile(site.tmp/'private'/key) as archive:
-        check(archive.namelist()==names==[i['archive_entry_name'] for i in manifest]
-              and all(i.compress_type==0 and i.file_size==size for i in archive.infolist())
-              and archive.read(names[0])==data.getvalue(), 'Large CM_STORE ZIP matches preview, manifest and actual delivery bytes')
+    with device() as recipient:
+        hub = submit(recipient,recipient.get(link),'continue')
+        response = submit(recipient,hub,'download_zip')
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        check(len(response.content)<ceiling and archive.namelist()==names==[i['archive_entry_name'] for i in manifest]
+              and all(i.compress_type==0 and archive.read(i)==photo for i,photo in zip(archive.infolist(),data)),
+              'Under-limit CM_STORE ZIP downloads with exact reviewed JPEG bytes')
     active = owner.get(detail+'release')
     prior = site.sql('SELECT expires_at '+releases)
     site.sql(f'UPDATE wp_aperture_releases SET download_count=max_downloads WHERE project_id={pid}')
@@ -486,6 +526,118 @@ def delivery_matrix(owner, admin):
     check('<strong>Expired</strong>' in owner.get(detail+'release').text,'Expiry takes precedence over exhaustion')
     site.sql(f'UPDATE wp_aperture_releases SET revoked_at=UTC_TIMESTAMP() WHERE project_id={pid}')
     check('<strong>Revoked</strong>' in owner.get(detail+'release').text,'Revocation takes precedence over expiry')
+
+
+def manual_matrix(owner, admin):
+    """Verify a receipt and notification from the ordinary owner and portal forms."""
+    submit(owner, owner.get(admin+'aperture-project-new'),'aperture_create_project',
+           {'title':'Manual delivery','client_name':'Manual test','client_email':'manual@example.org',
+            'payment_required':'1','base_price':'10.00','included_count':'2'})
+    pid = int(site.sql("SELECT id FROM wp_aperture_projects WHERE title='Manual delivery'"))
+    detail = admin+f'aperture-projects&project_id={pid}&tab='
+    image = io.BytesIO()
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    exif = Image.Exif()
+    exif[274] = 1
+    exif[315] = 'Private photographer fixture'
+    Image.new('RGB',(80,60),'navy').save(image,'JPEG',icc_profile=profile,exif=exif)
+    photo = image.getvalue()
+    page = owner.get(detail+'proofs')
+    check('Limit per file: 8.00 MB.' in page.text and not soup(page).xpath('//input[@name="workstation_prepared"]/@checked'),
+          'Prepared checkbox defaults off and reports current WordPress upload ceiling')
+    fields = {'response_format':'json','upload_operation':'c0ffee001234abcd','workstation_prepared':'1'}
+    files = {'assets[]':('Photo.jpg',photo,'image/jpeg')}
+    first = submit(owner,page,'aperture_upload_assets',fields,files,follow=False)
+    retry = submit(owner,page,'aperture_upload_assets',{**fields,'workstation_prepared':'0'},files,follow=False)
+    card = first.json()['asset']
+    saved = Image.open(io.BytesIO(owner.get(card['preview_url']).content))
+    check(first.status_code==201 and retry.status_code==200 and retry.json()['reconciled']
+          and retry.json()['asset']==card and saved.info['icc_profile']==profile and not saved.getexif()
+          and saved.tobytes()==Image.open(io.BytesIO(photo)).tobytes(),
+          'Prepared upload preserves pixels and ICC, strips EXIF and reconciles with the toggle off')
+    rejected = submit(owner,page,'aperture_upload_assets',{**fields,'upload_operation':'c0ffee001234abce'},
+                      {'assets[]':('bad.jpg',photo+b'payload','image/jpeg')},follow=False)
+    check(rejected.status_code==422 and rejected.json()['code']=='prepared_jpeg_invalid',
+          'Prepared upload denies trailing data with a redacted error')
+    submit(owner,page,'aperture_upload_assets',{'workstation_prepared':'1'},
+           {'assets[]':('photo.jpeg',photo,'image/jpeg')})
+    ids = list(map(int,site.sql(f'SELECT id FROM wp_aperture_assets WHERE project_id={pid} ORDER BY id DESC').splitlines()))
+    check(len(ids)==2, 'Prepared option works with the HTML form fallback')
+    submit(owner,owner.get(detail+'proofs'),'aperture_publish_invite')
+    link = re.search(r'http[^\s]+',last_mail()).group(0)
+    site.sql("INSERT INTO wp_aperture_approvals (project_id,proofing_revision,selected_asset_ids_json,selected_count,"
+             f"total_price_cents,currency,approved_at) VALUES ({pid},1,'{json.dumps(ids)}',2,1000,'USD',UTC_TIMESTAMP());"
+             f"UPDATE wp_aperture_projects SET status='approved' WHERE id={pid};"
+             "INSERT INTO wp_aperture_selections (project_id,proofing_revision,asset_id,is_selected,client_comment,updated_at)"
+             f" VALUES ({pid},1,{ids[0]},1,'Keep this crop',UTC_TIMESTAMP())")
+    action = 'aperture_fulfill_manually'
+    initial = owner.get(detail+'release')
+    check(action not in initial.text,'Unsettled balance hides manual fulfillment')
+    submit(owner,owner.get(detail+'payments'),'aperture_record_payment',{'amount':'10.00','reason':'Fixture payment'})
+    page = owner.get(detail+'release')
+    check(action in page.text and 'value="aperture_release_project"' not in page.text,
+          'Manual fulfillment is available with zero finals')
+    post_url = site.base+'/wp-admin/admin-post.php'
+    denial(owner.get(post_url+'?action='+action),'Manual fulfillment rejects GET','invalid_method',405)
+    denial(submit(owner,page,action,{'approval_id':'999999'},follow=False),'Manual form binds approval','nonce_invalid')
+    denial(submit(owner,page,action,{'project_id':str(pid+1)},follow=False),'Manual form binds project','nonce_invalid')
+    mail_log = site.tmp/'mail.jsonl'
+    before = mail_log.read_text()
+    with stored_value('projects',pid,'partial_refund_hold','1'):
+        blocked = submit(owner,page,action,follow=False)
+        check('err_blocked' in blocked.headers.get('location','') and mail_log.read_text()==before,
+              'Manual POST rechecks the refund hold under lock')
+    approval = site.sql(f'SELECT id FROM wp_aperture_approvals WHERE project_id={pid}')
+    receipt = ("SELECT COUNT(*) FROM wp_aperture_audit WHERE action_key='release.manual_fulfillment' "
+               f"AND subject_ref='approval_{approval}' AND outcome='commit'")
+    site.sql("""DELIMITER //
+CREATE TRIGGER reject_manual_receipt BEFORE INSERT ON wp_aperture_audit FOR EACH ROW
+BEGIN
+    IF NEW.action_key='release.manual_fulfillment' AND NEW.outcome='commit' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture';
+    END IF;
+END//
+""")
+    try:
+        blocked = submit(owner,page,action,follow=False)
+        check('err_blocked' in blocked.headers.get('location','')
+              and site.sql(f'SELECT status FROM wp_aperture_projects WHERE id={pid}')=='approved'
+              and site.sql(receipt)=='0' and mail_log.read_text()==before,
+              'Failed manual receipt rolls back project state and sends no email')
+    finally:
+        site.sql('DROP TRIGGER reject_manual_receipt')
+    with device() as client:
+        opened = submit(client,client.get(link),'continue')
+        check(opened.status_code==200 and bool(client.cookies.get('aperture_session')),
+              'Manual fixture client has an authenticated proofing session')
+        if args.race_fpm:
+            from studio_races import delivery_request, overlap, pool
+            request = delivery_request(owner,page,action)
+            with pool(site,args.race_fpm):
+                replies = overlap(site,[request,request],project_id=pid)
+            locations = [h.get('location','') for h,_ in replies]
+        else:
+            locations = [submit(owner,page,action,follow=False).headers.get('location','') for _ in range(2)]
+        new_mail = mail_log.read_text()[len(before):].splitlines()
+        mail = json.loads(new_mail[0])['message']
+        summary = owner.get(detail+'release')
+        work = soup(summary).xpath('//textarea[@id="ap-lightroom-list"]/text()')
+        portal = client.get(site.base+'/?aperture=portal')
+        check(sum('manual_requested' in loc for loc in locations)==1
+              and sum('err_blocked' in loc for loc in locations)==1
+              and site.sql(receipt)=='1' and len(new_mail)==1 and 'Keep this crop' in mail
+              and 'tab=release' in mail and '/private/' not in mail,
+              'Manual fulfillment commits once and sends one owner notification')
+        check(work==['photo, Photo'] and 'Duplicate stem' in summary.text and 'Keep this crop' in summary.text,
+              f'Manual work list follows approval order, rendered stems {work!r}')
+        check('preparing your delivery' in portal.text and 'download_zip' not in portal.text,
+              f'Manual client portal displays preparation state, HTTP {portal.status_code}')
+        check(site.sql(f"SELECT COUNT(*) FROM wp_aperture_tokens WHERE project_id={pid} AND purpose='download'")=='0'
+              and site.sql(f'SELECT COUNT(*) FROM wp_aperture_releases WHERE project_id={pid}')=='0',
+              'Manual fulfillment creates no release or download grant')
+        site.sql(f"UPDATE wp_aperture_selections SET client_comment=NULL WHERE project_id={pid}")
+        check('Keep this crop' not in owner.get(detail+'release').text and len(mail_log.read_text()[len(before):].splitlines())==1,
+              'Work list honors erased comments and page refresh sends no email')
 
 
 def portal_matrix(owner, admin, fixture, php):
@@ -824,9 +976,9 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     other, staff = sessions['other'], sessions['helper']
     actions = ('claim_owner onboarding_owner onboarding_identity onboarding_storage onboarding_finish '
                'save_settings create_project update_assignment upload_assets delete_assets publish_invite revoke_invite reopen_proofing '
-               'record_payment clear_hold release_project manage_release').split()
+               'record_payment clear_hold release_project manage_release fulfill_manually').split()
     registered = re.findall(r"'aperture_(\w+)'\s*=> array\( self::class, 'handle_", (source/'includes/class-admin.php').read_text())
-    check(len(registered) == 17 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
+    check(len(registered) == 18 and set(registered) == set(actions), 'AUTH-03 complete handler inventory')
     projects = admin+'aperture-projects'
     detail = projects+'&project_id=1'
     screens = [projects, detail, projects+'&action=new', admin+'aperture-project-new',
@@ -868,6 +1020,8 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
     gallery_preview(staff,detail,'Assigned staff')
     check('value="aperture_revoke_invite"' not in staff.get(detail).text,'Assigned staff cannot revoke an invitation')
     preview = staff.get(detail+'&tab=release')
+    denial(staff.post(post_url,headers={'Origin':site.base},data={'action':'aperture_fulfill_manually','project_id':'1','approval_id':'1'}),
+           'Assigned staff with delivery capability cannot request manual fulfillment','capability_denied')
     release_nonce = nonce(preview,'release_project')
     plan = soup(preview).xpath('//input[@name="plan_hash"]/@value')[0]
     check(bool(release_nonce),'AUTH-02 assigned staff with delivery grant can prepare initial release')
@@ -880,7 +1034,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
             deny(sessions[name],action)
         for url in screens:
             deny(sessions[name],url,method='READ')
-        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 17 actions and six screen routes')
+        check(len(reasons)-prior == len(actions)+len(screens), 'AUTH-03 '+roles[name]+' denied all 18 actions and six screen routes')
     for method in ('GET','HEAD'):
         prior = len(reasons)
         for action in actions:
@@ -896,7 +1050,7 @@ def admin_matrix(site, php, owner, admin, post_url, fixture, pw, old):
         deny(owner,action)
     wrong = nonce(owner.get(admin+'aperture-project-new'),'create_project')
     for action in actions[5:]:
-        fields = dict(project_id=1,proofing_revision=1,asset_kind='proof',release_id=1,op='restore')
+        fields = dict(project_id=1,proofing_revision=1,asset_kind='proof',release_id=1,approval_id=1,op='restore')
         deny(owner,action,'nonce_invalid',**fields)
         deny(owner,action,'nonce_invalid',_wpnonce='invalid',**fields)
         cross = nonce(owner.get(admin+'aperture-settings'),'save_settings') if action == 'create_project' else wrong
@@ -1527,7 +1681,11 @@ echo wp_delete_file($stage['handle']->getPathname()) ? 'staged' : 'failed';"""
             check(not client.post(site.base+'/?aperture=download',headers={'Origin':site.base},data={'aperture_action':'download_zip'}).headers.get('Content-Type','').startswith('application/zip'),'Revoked download request denied')
             check(next(matrix, None) is None, 'Admin authorization matrix completed')
             portal_matrix(owner,admin,fixture,php)
-            delivery_matrix(owner,admin)
+            # The two independent delivery fixtures share the lab's loopback IP.
+            # Begin their client exchanges in a fresh test rate-limit window.
+            php("require 'wp-load.php'; delete_transient('ap_rl_'.substr(hash('sha256','portal_exchange|127.0.0.1'),0,32));")
+            delivery_matrix(owner,admin,php)
+            manual_matrix(owner,admin)
         # Re-activate after real project/asset rows have been committed.
         def studio_rows():
             return tuple(site.sql(f"SELECT * FROM wp_aperture_{table} ORDER BY id") for table in ('clients','projects','assets','approvals','payments','releases'))

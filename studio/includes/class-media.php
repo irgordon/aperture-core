@@ -115,16 +115,17 @@ final class Media {
 	 * Validate, store untouched original privately, and generate metadata-stripped derivative
 	 * (watermarked proof for 'proof', clean delivery copy for 'final').
 	 *
-	 * @param int      $project_id      Project the asset belongs to.
-	 * @param int      $revision        Proofing revision number.
-	 * @param string   $kind            Asset kind: 'proof' or 'final'.
-	 * @param array    $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
-	 * @param int      $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
-	 * @param string   $expected_sha256 Optional expected SHA-256 hex digest to verify against.
-	 * @param string   $operation       Optional stable queue operation ID.
-	 * @param bool     $reconciled      True when returning a previous receipt.
-	 * @param int|null $expected_final Final shown during review, zero for an empty slot, null for legacy forms.
-	 * @param bool     $prepared_jpeg Workstation JPEG with baked orientation and any proof watermark.
+	 * @param int           $project_id      Project the asset belongs to.
+	 * @param int           $revision        Proofing revision number.
+	 * @param string        $kind            Asset kind: 'proof' or 'final'.
+	 * @param array         $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
+	 * @param int           $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
+	 * @param string        $expected_sha256 Optional expected SHA-256 hex digest to verify against.
+	 * @param string        $operation       Optional stable queue operation ID.
+	 * @param bool          $reconciled      True when returning a previous receipt.
+	 * @param int|null      $expected_final Final shown during review, zero for an empty slot, null for legacy forms.
+	 * @param bool|\Closure $prepared_jpeg Workstation JPEG choice, optionally read after reconciliation.
+	 * @phpstan-param bool|(\Closure(): bool) $prepared_jpeg
 	 * @return int|\WP_Error New asset ID, or an error.
 	 */
 	public static function ingest_upload(
@@ -137,7 +138,7 @@ final class Media {
 		string $operation = '',
 		bool &$reconciled = false,
 		?int $expected_final = null,
-		bool $prepared_jpeg = false
+		bool|\Closure $prepared_jpeg = false
 	): int|\WP_Error {
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) ) {
 			return new \WP_Error( 'bad_kind', __( 'Invalid asset category.', 'aperture-core' ) );
@@ -187,7 +188,8 @@ final class Media {
 			}
 		}
 
-		$dims = @getimagesize( $tmp_name );
+		$prepared_jpeg = $prepared_jpeg instanceof \Closure ? $prepared_jpeg() : $prepared_jpeg;
+		$dims          = @getimagesize( $tmp_name );
 		if ( ! is_array( $dims ) || 0 >= $dims[0] || 0 >= $dims[1] ) {
 			return new \WP_Error( 'corrupt_image', __( 'Image dimensions could not be verified.', 'aperture-core' ) );
 		}

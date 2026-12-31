@@ -1071,7 +1071,9 @@ final class Portal {
 			echo '</section>';
 		}
 
-		if ( in_array( $status, array( 'approved', 'released' ), true ) ) {
+		if ( 'released' === $status && null !== $approval && self::release_row_absent( $project ) ) {
+			echo '<p>' . esc_html__( 'Selections approved — your photographer is preparing your delivery.', 'aperture-core' ) . '</p>';
+		} elseif ( in_array( $status, array( 'approved', 'released' ), true ) ) {
 			echo '<p>' . esc_html__( 'Use the separate delivery link from the studio to download your finished photos.', 'aperture-core' ) . '</p>';
 		} elseif ( ! $preview && 'proofing' !== $status ) {
 			echo '<p>' . esc_html__( 'This gallery is not open yet. If you were expecting access, contact the studio for help.', 'aperture-core' ) . '</p>';
@@ -1433,6 +1435,23 @@ final class Portal {
 	// ------------------------------------------------------------------
 	// Downloads (DL-1, DL-2, DL-4)
 	// ------------------------------------------------------------------
+
+	/**
+	 * Check whether an approved round has no online release, including inactive ones.
+	 *
+	 * @param object $project Authorized project.
+	 */
+	private static function release_row_absent( object $project ): bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Use current release state without inspecting tokens.
+		$id = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE project_id = %d AND proofing_revision = %d LIMIT 1', Schema::table( 'releases' ), (int) self::field( $project, 'id' ), (int) self::field( $project, 'proofing_revision' ) ) );
+		return null === $id && Security::statement_ok();
+	}
 
 	/**
 	 * The release a session may draw from: the latest non-revoked release

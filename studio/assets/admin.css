@@ -568,3 +568,7 @@
 	.ap-review strong { flex-basis: 100%; }
 	.ap-review .ap-result { flex: 1; }
 }
+
+.ap-upload-mode {
+	margin-block: 0.75em;
+}

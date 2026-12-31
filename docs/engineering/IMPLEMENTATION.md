@@ -20,7 +20,7 @@ Follow the [test studio guide](../wiki/STUDIO-GUIDE.md). Only the designated own
 
 ## 2. Workflow milestones
 
-Studio 1.0.0 accepts per-photograph uploads, issues invitations, captures selections and approvals, records manual payments and delivers matching finals through an authorized individual or ZIP transfer. The current release manifest is JSON. Visual proof management and batch final matching are available. Explicit manifest curation is deferred. P2 adds capacity and resumable work. P3 adds the separate public catalog. None of these future increments is a dependency of the current installation.
+Studio 1.0.0 accepts per-photograph uploads, issues invitations, captures selections and approvals, records manual payments and delivers matching finals through an authorized individual or ZIP transfer. The current release manifest is JSON. Visual proof management and batch final matching are available. Owners can record manual fulfillment from the approved work list when they will package and deliver photographs themselves. Manual fulfillment records the choice and emails the owner after commit. The client gallery shows that the photographer is preparing delivery. See [ADR 0021](../adr/0021-shared-host-fulfillment.md). Explicit manifest curation is deferred. P2 adds capacity and resumable work. P3 adds the separate public catalog. None of these future increments is a dependency of the current installation.
 
 ## 3. WordPress integration
 
@@ -34,12 +34,13 @@ Use the Studio plugin directory and its `aperture.php` entry point. Check native
 | --- | --- |
 | Per file | 10 MiB by default, configurable from 1 to 64 MiB. PHP, WordPress and upstream request limits can be tighter. |
 | Decoded dimensions | 25 MP by default, configurable up to 64 MP, subject to available memory |
-| Proof rendering | Watermarked JPEG, longest edge up to 1,800 pixels |
-| Synchronous ZIP | PR #23 baseline uses a 128 MiB default input budget, configurable from 1 to 512 MiB. See ADR 0021 for the planned exclusive limit. |
+| Studio-rendered proof | Watermarked JPEG, longest edge up to 1,800 pixels |
+| Workstation-prepared JPEG | Export as sRGB with orientation and any proof watermark baked in. The uploader keeps compressed image data and structurally valid RGB ICC profiles up to 16 KiB. It strips EXIF, IPTC, XMP, thumbnails and comments. File and pixel limits apply. |
+| Synchronous ZIP | Under 12 MiB (12,582,912 bytes) for the combined inputs and the finished archive, including ZIP overhead. The limit applies to new builds and restoration builds. |
 
 The current uploader processes multipart files independently. Use exact project directories under the private root. Ingestion alone handles `originals/p{id}`. Delivery reads authorized files under `proofs/p{id}`, `finals/p{id}` and `archives/p{id}`. A hard worker termination can leave files for reconciliation. Avoid automatic deletion based only on age or extension.
 
-The sequential uploader checks the lower of the configured Studio limit and `wp_max_upload_size()`. Each multipart request must also fit the host POST limit. The server revalidates each upload.
+The upload form displays the lower of the configured Studio limit and `wp_max_upload_size()`. A queued file keeps its selected preparation mode across interruptions and retries. Each multipart request must also fit the host POST limit. The server revalidates each upload.
 
 ## 5. Records and schema scope
 

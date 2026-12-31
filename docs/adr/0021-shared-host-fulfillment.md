@@ -1,6 +1,6 @@
 # ADR 0021 · Workstation preparation and shared-host fulfillment
 
-**Status** — Increment 7 design for owner review before implementation. The running baseline is `main` at `ac5cac4` (PR #23). This record amends the v1.0.0 delivery direction in [ADR 0017](0017-studio-delivery-governance.md) and the archive sizing guidance in the [private delivery addendum](0019-private-delivery-addendum.md). It retains [ADR 0019](0019-studio-authorization.md) authorization and [ADR 0020](0020-studio-transactions.md) transaction rules.
+**Status** — Implemented in the Increment 7 candidate. Production host acceptance is pending. The development baseline was `main` at `ac5cac4` (PR #23). This record amends the v1.0.0 delivery direction in [ADR 0017](0017-studio-delivery-governance.md) and the archive sizing guidance in the [private delivery addendum](0019-private-delivery-addendum.md). It retains [ADR 0019](0019-studio-authorization.md) authorization and [ADR 0020](0020-studio-transactions.md) transaction rules.
 
 ## Context and AD-01 evidence
 
@@ -25,7 +25,7 @@ Offer an explicit **Workstation-prepared JPEG** choice per upload batch, includi
 
 For prepared JPEGs, preserve the compressed image data and intended sRGB ICC profile. Skip GD rasterization, resampling, watermarking and re-encoding. Keep the uploaded source private and create a distinct client-safe derivative in the correct project and category. Keep MIME and image-header checks, file and pixel ceilings, project and revision authorization, staged writes, atomic persistence and compensation. Continue applying the actual host upload ceiling.
 
-Header checks alone cannot establish metadata safety. Before exposing prepared bytes, validate JPEG structure and strip or reject private metadata including EXIF/GPS, IPTC, XMP, comments, embedded thumbnails and trailing payloads. Require orientation baked into the pixels. Reject malformed or unsupported inputs with an actionable export message. Preserve only validated image data and permitted color information. Verify the result with real export fixtures. If this cannot be done safely within the host budget, retain the current sanitized path and use manual fulfillment. Keep privacy disclosures accurate for both watermark modes.
+Header checks alone cannot establish metadata safety. Before exposing prepared bytes, validate JPEG structure and strip or reject private metadata including EXIF/GPS, IPTC, XMP, comments, embedded thumbnails and trailing payloads. Require orientation baked into the pixels. Reject malformed or unsupported inputs with an actionable export message. Preserve only validated image data and permitted color information. Verify the result with real export fixtures. ICC checks cover RGB profile structure and bounds. The photographer selects sRGB during export. If this cannot be done safely within the host budget, retain the current sanitized path and use manual fulfillment. Keep privacy disclosures accurate for both watermark modes.
 
 ### Choose fulfillment on Release & Delivery
 
