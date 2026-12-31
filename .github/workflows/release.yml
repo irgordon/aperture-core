@@ -1,0 +1,28 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: gd, fileinfo, mbstring, zip
+          tools: composer
+      - run: composer install --no-interaction --prefer-dist
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - run: npm ci
+      - run: composer check
+      - run: npm run lint
+      - run: tools/check-repo.sh "$GITHUB_REF_NAME"
+      - run: tools/build-zip.sh
+      - run: gh release create "$GITHUB_REF_NAME" build/aperture.zip build/aperture.zip.sha256 --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

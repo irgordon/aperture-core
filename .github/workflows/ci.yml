@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: gd, fileinfo, mbstring, zip
+          tools: composer
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - run: npm ci
+      - run: composer check
+      - run: npm run lint
+
+      - name: Build installable plugin ZIP
+        run: ./tools/build-zip.sh
+
+      - name: Save plugin for local verification
+        uses: actions/upload-artifact@v7
+        with:
+          name: aperture-plugin
+          path: |
+            build/aperture.zip
+            build/aperture.zip.sha256
+          if-no-files-found: error

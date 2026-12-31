@@ -1,0 +1,33 @@
+{
+	"name": "irgordon/aperture",
+	"description": "Aperture Core WordPress plugin development workspace.",
+	"type": "wordpress-plugin",
+	"license": "BSD-3-Clause",
+	"require-dev": {
+		"dealerdirect/phpcodesniffer-composer-installer": "^1.0",
+		"phpstan/phpstan": "^2.3",
+		"szepeviktor/phpstan-wordpress": "^2.0",
+		"wp-coding-standards/wpcs": "^3.4.1",
+		"phpcompatibility/phpcompatibility-wp": "^2.1",
+		"phpstan/extension-installer": "^1.4"
+	},
+	"config": {
+		"allow-plugins": {
+			"dealerdirect/phpcodesniffer-composer-installer": true,
+			"phpstan/extension-installer": true
+		}
+	},
+	"scripts": {
+		"lint": "phpcs",
+		"analyse": "phpstan analyse --memory-limit=512M",
+		"check": [
+			"@lint",
+			"@analyse",
+			"@php tests/test-router.php",
+			"bash tools/check-repo.sh"
+		]
+	},
+	"require": {
+		"php": ">=8.4"
+	}
+}
