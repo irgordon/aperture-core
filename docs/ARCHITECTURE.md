@@ -16,9 +16,9 @@ No design may depend on a particular host, web server, proxy or cache.
 
 ## Implementation status
 
-The baseline provides the plugin entry point, router and gallery entrance.
-Session routes are recognized and return 404 until sessions exist. The remaining
-components, stages, links and storage rules describe the intended design.
+The plugin provides the gallery entrance, installs the [client and project tables](wiki/developers/database.md)
+and can create an inquiry for an existing client. Project administration
+and private pages are still planned. Session routes return 404.
 
 ## Project record
 
@@ -100,7 +100,7 @@ what the client should expect next. Closeout follows the photographer’s final 
 
 ## Data and media
 
-- **Database:** Custom `{prefix}aperture_*` tables store clients, sessions, assets, selection revisions, and ledger events. Monetary amounts use integer cents.
+- **Database:** The client and session tables use the WordPress site prefix. Assets, selection revisions and payment records are planned for later milestones. Monetary amounts will use integer cents.
 - **Private storage:** Client photographs live in a private filesystem path outside the public web root rather than the WordPress Media Library.
 - **Uploads:** Proofs are web-sized, watermarked sRGB JPEGs uploaded sequentially, one file per request, with private camera metadata stripped on ingest.
 - **Cover framing:** Session covers store a focal point (`0–100` on horizontal and vertical axes) applied via CSS `object-position` rather than server-side cropping.
