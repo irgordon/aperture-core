@@ -1,0 +1,30 @@
+<?php
+/**
+ * Plugin Name:       Aperture Core
+ * Description:       Client photography sessions, proofing galleries, and delivery coordination.
+ * Version:           0.0.0
+ * Requires at least: 7.2
+ * Requires PHP:      8.4
+ * Author:            Ian Gordon
+ * License:           BSD-3-Clause
+ * License URI:       https://opensource.org/license/bsd-3-clause
+ * Text Domain:       aperture
+ *
+ * @package Aperture
+ */
+
+declare(strict_types=1);
+
+namespace Aperture;
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+const VERSION = '0.0.0';
+const FILE    = __FILE__;
+
+require_once __DIR__ . '/includes/class-router.php';
+require_once __DIR__ . '/includes/class-plugin.php';
+
+Plugin::boot();
