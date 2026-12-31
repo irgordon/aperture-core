@@ -4,7 +4,7 @@ These rules apply to manual work and optional integrations alike.
 
 1. **Session isolation.** A credential grants access only to its project and authorized media.
 2. **Private media.** Store all photographs held by Aperture outside public web directories. Serve them through authenticated PHP responses with private `no-store` headers.
-3. **Booking.** Confirm a booking only after the photographer accepts the project and confirms the date, signed agreement and required deposit.
+3. **Booking.** The photographer must accept the project, confirm the date and either verify or explicitly waive each booking requirement (agreement and deposit). Waivers apply only to booking. They never count as a signature or payment for release.
 4. **Immutable selections.** Submission freezes proof IDs and versions, notes, selection allowance and submission time. Only the photographer can reopen selections. Reopening starts a new revision and invalidates prior release authorization.
 5. **Independent payment verification.** Record payment only after the photographer checks the invoice directly or a verified server-side lookup confirms it. Browser redirects never update payment or authorize delivery. Card data stays outside Aperture.
 6. **Release authorization.** Use one decision for gallery disclosure and full-resolution handoff. All conditions must hold together.
