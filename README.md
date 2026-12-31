@@ -12,28 +12,21 @@
 
 </div>
 
-Aperture Core is a WordPress plugin for photographers who want to welcome
-clients to a gallery on their own website. The idea is simple. Give each
-client one link they can return to throughout their photography session.
+Aperture Core is a WordPress plugin for photographers. It’s designed to give
+each client one private page on your website, from the first proposal to the
+finished gallery.
 
-## The client experience
+Clients will be able to review session details, choose favorite proofs and
+leave editing notes. You’ll track agreements, payments and approvals in one
+project record and decide when to share the finished photographs.
 
-Our goal is for clients to open their invitation, browse proofs, choose
-favorites, leave editing notes and download finished photographs in one place.
-Photographers will decide when each collection is ready to share.
+**Project status** — Early preview. See the [changelog](CHANGELOG.md) for what’s available.
 
-## Available today
+## Documentation
 
-Version 0.0.0 introduces the gallery entrance. You can preview it at
-`yourstudio.com/clients/` or on a connected `clients.yourstudio.com` address.
-Private invitations, photo galleries and downloads are still in development.
-Use this preview on a test site only.
-
-## Getting started
-
-Start with the [photographer’s guide](docs/wiki/users/README.md).
-Explore the [wiki](docs/wiki/README.md), [roadmap](docs/ROADMAP.md)
-and [release history](CHANGELOG.md).
+- [Photographer’s guide](docs/wiki/users/README.md) · [Wiki](docs/wiki/README.md) · [Roadmap](docs/ROADMAP.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Decisions](docs/adr/) · [Invariants](docs/INVARIANTS.md) · [Security](docs/SECURITY.md)
+- [Contributing](CONTRIBUTING.md) · [Coding standards](docs/CODING.md) · [Engineering](docs/ENGINEERING.md) · [Tools](docs/tools/README.md) · [Notes](docs/notes/)
 
 ## License
 

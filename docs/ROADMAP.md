@@ -10,70 +10,68 @@ through [Engineering](ENGINEERING.md#owner-review). Remove completed milestones
 after release and record concise user-facing changes in the [changelog](../CHANGELOG.md).
 Keep integrations optional.
 
-## 0.1.0: Sessions, private link and cover
+## 0.1.0 — Projects and private session pages
 
-- **Requires:** An accepted ADR for the database schema, stage
-  transitions and access credential.
-- **Build:** `aperture_` tables and migrations; client and session management in
-  wp-admin; session stages; private storage; upload of one cover image with focal
-  point; expiring, revocable access credential; invitation email.
-- **Done when:** the photographer creates a session and sends an invitation; the
-  link opens that session's cover and stage on both entry points; a revoked or
-  expired credential is refused; no photograph has a public URL.
-- **Excludes:** proof galleries, favorites, payments.
+Agree on the schema, stage transitions and access credential in a decision
+record before implementation. Support manual inquiry entry, client and project
+management, a private cover image with a focal point and invitation links.
 
-## 0.2.0: Proof uploads and viewer
+**Done when** the photographer can create a project and share its invitation
+by email. Both address formats show the correct cover and stage. Revoked or
+expired access fails and no photograph has a public URL.
 
-- **Requires:** 0.1.0.
-- **Build:** one-file-per-request proof uploads with metadata removal; chapter
-  grid; full-screen viewer with keyboard and swipe.
-- **Done when:** the client browses all proofs on a phone and a desktop; stored
-  proofs carry no location metadata; another session's media is refused.
-- **Excludes:** favorites and notes.
+## 0.2.0 — Proof uploads and viewer
 
-## 0.3.0: Favorites, notes and revisions
+Upload watermarked proofs one at a time, remove private metadata and present
+a chapter grid with a full-screen viewer, keyboard controls and swipe navigation.
 
-- **Requires:** 0.2.0.
-- **Build:** favorites, per-photo notes, selection progress bar, submission as an
-  immutable revision, photographer reopen.
-- **Done when:** a submitted revision cannot change, and reopening creates the next one.
-- **Excludes:** paying for extra images.
+**Done when** clients can browse their proofs on a phone and desktop. Proofs
+contain no location metadata and clients cannot access another project’s media.
 
-## 0.4.0: Manual payments and delivery
+## 0.3.0 — Favorites, notes and approval
 
-- **Requires:** 0.3.0.
-- **Build:** manual payment records in integer cents; final uploads or external
-  transfer link; release authorization; download PIN; favorites or full set.
-- **Done when:** downloads stay locked until every release condition in
-  [Invariants](INVARIANTS.md) holds.
-- **Excludes:** Square and Google integration.
+Let clients choose favorites, track their allowance, add notes and confirm
+their selection.
 
-## 1.0.0: Production release
+**Done when** submission freezes a numbered revision. Only the photographer
+can reopen selections, preserving the previous revision.
 
-- **Requires:** 0.4.0.
-- **Build:** WordPress personal data export and erasure; fixes found in use.
-- **Done when:** one real session completes from invitation to download on the
-  live site; export and erasure work; upgrading from 0.4.x keeps all data.
-- **Excludes:** features beyond privacy tools and release readiness.
+## 0.4.0 — Booking and payments
 
-## 1.1.0: Payment link and intake
+Record the agreement, deposit, invoice reference, hosted payment link and
+manual payment confirmations. Show clients their outstanding balance.
 
-- **Requires:** 1.0.0.
-- **Build:** balance card with a Square hosted invoice link; signed Google Forms
-  intake that creates `inquiry` records and ignores repeated response IDs.
-- **Done when:** both work when configured, and every manual workflow works without them.
-- **Excludes:** automatic payment status.
+**Done when** the photographer can confirm a booking under the
+[booking rules](INVARIANTS.md) and reconcile the balance without an API connection.
 
-## 1.2.0: Payment automation and extra images
+## 0.5.0 — Delivery and closeout
 
-- **Requires:** 1.1.0.
-- **Build:** verified, deduplicated Square webhooks with server-side invoice
-  lookup; priced extra image selections recorded in the revision.
-- **Done when:** a verified payment updates the ledger once; an unsigned or
-  repeated event changes nothing.
+Prepare an external gallery link, record expiry and authorize publication.
+Track separate full-resolution transfers, delivery notices and thank-you messages.
 
-## 1.3.0: Mobile and post-delivery
+**Done when** the [release conditions](INVARIANTS.md) control disclosure,
+the photographer can act on revocations and closeout accounts for every
+promised deliverable.
 
-- **Requires:** 1.2.0.
-- **Build:** installable gallery; optional review prompt; print fulfillment hooks.
-- **Done when:** a delivered gallery installs on a phone, and the prompt can be turned off.
+## 1.0.0 — Production readiness
+
+Complete privacy tools, upgrade support and operating guides.
+
+**Done when** one real project reaches closeout using manual handoffs,
+personal data export and erasure work, and upgrading from the preceding
+milestone preserves project data.
+
+## 1.1.0 — Optional inquiry import
+
+**Done when** an authenticated submission creates one draft per source
+response and the photographer decides whether to accept it.
+
+## 1.2.0 — Optional invoice synchronization
+
+**Done when** verified invoice updates reflect payments and refunds once,
+preserve manual verification and leave release authority with the photographer.
+
+## 1.3.0 — Optional correspondence
+
+**Done when** the photographer can enable branded messages, reminders and
+review requests while retaining the option to handle correspondence manually.

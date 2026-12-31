@@ -68,8 +68,10 @@ The packaging script creates `build/aperture.zip` and its SHA-256 checksum
 from `plugin/` and `LICENSE`. The archive installs as `aperture/`.
 Include staging verification in the release proposal.
 
-## Resource limits
+## Media preparation
 
-- Upload one photograph per request.
-- Prefer workstation-exported JPEGs and CSS focal points to server-side resizing.
-- Bound server-side ZIP creation. Use photographer fulfillment for larger sets.
+- Prepare web-sized sRGB JPEG covers and watermarked proofs on the workstation.
+- Keep each file below the host’s upload limit and upload one image per request.
+- Store covers and proofs outside all public web roots. Use CSS for cover framing.
+- Prepare full-resolution exports and any archives on the workstation. Hand off
+  the finished collection through an external gallery management service.
