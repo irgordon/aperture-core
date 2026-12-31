@@ -23,6 +23,10 @@ final class Plugin {
 	 */
 	public static function boot(): void {
 		register_activation_hook( FILE, array( self::class, 'activate' ) );
+		if ( is_admin() ) {
+			add_action( 'admin_menu', array( Admin::class, 'menu' ) );
+			add_action( 'admin_init', array( Settings::class, 'register' ) );
+		}
 		add_action( 'admin_init', array( self::class, 'maybe_upgrade' ) );
 		add_action( 'parse_request', array( Router::class, 'dispatch' ) );
 	}
