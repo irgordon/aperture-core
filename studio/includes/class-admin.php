@@ -56,6 +56,7 @@ final class Admin {
 			'aperture_record_payment'      => array( self::class, 'handle_record_payment' ),
 			'aperture_clear_hold'          => array( self::class, 'handle_clear_hold' ),
 			'aperture_release_project'     => array( self::class, 'handle_release_project' ),
+			'aperture_fulfill_manually'    => array( self::class, 'handle_fulfill_manually' ),
 			'aperture_manage_release'      => array( self::class, 'handle_manage_release' ),
 		);
 
@@ -227,6 +228,7 @@ final class Admin {
 			'create_project', 'update_assignment', 'delete_assets', 'revoke_invite', 'publish_invite', 'reopen_proofing' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ),
 			'record_payment', 'clear_hold' => Security::can_manage_payments() && current_user_can( Security::CAP_PROJECTS ),
 			'upload_assets' => current_user_can( Security::CAP_PROJECTS ),
+			'fulfill_manually' => Security::is_owner() && current_user_can( Security::CAP_PROJECTS ) && current_user_can( Security::CAP_DELIVERY ),
 			'release_project', 'manage_release' => current_user_can( Security::CAP_PROJECTS ) && current_user_can( Security::CAP_DELIVERY ),
 			default => false,
 		};
@@ -1231,8 +1233,7 @@ final class Admin {
 			)
 		);
 
-		$decoded        = $approval ? json_decode( (string) $approval->selected_asset_ids_json, true ) : null;
-		$approved_ids   = is_array( $decoded ) ? $decoded : array();
+		$approved_ids   = is_object( $approval ) ? self::approved_proof_ids( $approval ) : array();
 		$missing_finals = 0;
 		foreach ( $approved_ids as $aid ) {
 			if ( ! isset( $finals_by_parent[ (int) $aid ] ) ) {
@@ -1272,7 +1273,12 @@ final class Admin {
 			'revoked' => __( 'Revoked', 'aperture-core' ),
 			default => __( 'Not released', 'aperture-core' ),
 		};
-		$can_revoke = in_array( $release_status, array( 'active', 'exhausted' ), true );
+		$can_revoke       = in_array( $release_status, array( 'active', 'exhausted' ), true );
+		$manual_state     = null === $latest_release && null !== $financial['approval_id'] ? self::manual_receipt( $financial['approval_id'] ) : false;
+		$manual_requested = true === $manual_state;
+		if ( $manual_requested ) {
+			$release_label = __( 'Manual fulfillment requested', 'aperture-core' );
+		}
 
 		// Stage tabs are server-rendered and switched by a query argument
 		// validated against this strict allowlist; the validated value is the
@@ -1409,11 +1415,12 @@ final class Admin {
 						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
 						<input type="hidden" name="asset_kind" value="proof">
 						<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_proof_0_' . (int) $rev ); ?>
+						<?php self::upload_mode( $limits['bytes'], true ); ?>
 						<p>
 							<label><strong><?php esc_html_e( 'Select proofs (JPEG, PNG or TIFF)', 'aperture-core' ); ?></strong>
 								<input type="file" name="assets[]" multiple accept=".jpg,.jpeg,.png,.tif,.tiff" required>
 							</label>
-							<button type="submit" class="button button-primary"><?php esc_html_e( 'Upload & Watermark Proofs', 'aperture-core' ); ?></button>
+							<button type="submit" class="button button-primary"><?php esc_html_e( 'Upload Proofs', 'aperture-core' ); ?></button>
 						</p>
 					</form>
 				<?php endif; ?>
@@ -1586,6 +1593,7 @@ final class Admin {
 								<input type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff" aria-describedby="ap-batch-help">
 							</label>
 							<span class="ap-batch-limits description"></span>
+							<?php self::upload_mode( $limits['bytes'], false ); ?>
 							<ol class="ap-queue ap-review"></ol>
 							<div class="ap-batch-footer">
 								<button class="button button-primary" type="button" disabled><?php esc_html_e( 'Upload matched finals', 'aperture-core' ); ?></button>
@@ -1635,6 +1643,7 @@ final class Admin {
 												<input type="hidden" name="asset_kind" value="final">
 												<input type="hidden" name="parent_asset_id" value="<?php echo (int) $aid_int; ?>">
 												<?php wp_nonce_field( 'aperture_upload_assets_' . $project_id . '_final_' . (int) $aid_int . '_' . (int) $rev ); ?>
+												<?php self::upload_mode( $limits['bytes'], false ); ?>
 												<input type="file" name="assets[]" accept=".jpg,.jpeg,.png,.tif,.tiff" required>
 												<button type="submit" class="button"><?php echo $matched ? esc_html__( 'Replace Final', 'aperture-core' ) : esc_html__( 'Upload Final', 'aperture-core' ); ?></button>
 											</form>
@@ -1742,13 +1751,14 @@ final class Admin {
 				<h2><?php esc_html_e( 'Release & Delivery', 'aperture-core' ); ?></h2>
 
 				<?php
-				$plan = null;
-				if ( $can_deliver && ! $can_revoke && ( 'revoked' !== $release_status || $is_owner ) && is_object( $approval ) && 0 === $missing_finals ) {
+				$plan      = null;
+				$can_build = false === $manual_state;
+				if ( $can_build && $can_deliver && ! $can_revoke && ( 'revoked' !== $release_status || $is_owner ) && is_object( $approval ) && 0 === $missing_finals ) {
 					$plan = self::release_plan( $project_id, $rev, $approval, false );
 					if ( null === $plan ) {
 						$release_blockers[] = __( 'A matched final is unavailable. Review Match Finals before releasing.', 'aperture-core' );
-					} elseif ( $plan['total'] > $plan['limit'] ) {
-						$release_blockers[] = __( 'These files exceed the ZIP input limit. Use smaller exports or review the limit in Studio settings.', 'aperture-core' );
+					} elseif ( $plan['total'] >= $plan['limit'] ) {
+						$release_blockers[] = __( 'These files reach or exceed the private ZIP limit. Use smaller exports or ask the owner to fulfill manually.', 'aperture-core' );
 					}
 				}
 				?>
@@ -1798,7 +1808,13 @@ final class Admin {
 					</p>
 				<?php endif; ?>
 
-				<?php if ( ! $can_deliver ) : ?>
+				<?php if ( $manual_requested ) : ?>
+					<?php if ( $is_owner && is_object( $approval ) ) : ?>
+						<?php self::render_manual_work_list( self::manual_work_list( $project_id, $rev, $approval ) ); ?>
+					<?php else : ?>
+						<p><?php esc_html_e( 'Manual fulfillment requested', 'aperture-core' ); ?></p>
+					<?php endif; ?>
+				<?php elseif ( ! $can_deliver ) : ?>
 					<p><?php esc_html_e( 'Delivery actions require the delivery capability', 'aperture-core' ); ?><?php echo $is_owner ? '' : esc_html__( ', an assignment to this project, and a delivery grant from the owner', 'aperture-core' ); ?>.</p>
 				<?php elseif ( array() !== $release_blockers ) : ?>
 					<p><strong><?php esc_html_e( 'Release is blocked:', 'aperture-core' ); ?></strong></p>
@@ -1809,6 +1825,22 @@ final class Admin {
 					</ul>
 				<?php endif; ?>
 
+				<?php
+				if ( $can_build && 'approved' === ( $project->status ?? null ) && $is_owner && $can_deliver && $financial['is_release_eligible']
+					&& null === $latest_release && null !== $financial['approval_id'] && array() !== $approved_ids ) :
+					?>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+						<input type="hidden" name="action" value="aperture_fulfill_manually">
+						<input type="hidden" name="project_id" value="<?php echo (int) $project_id; ?>">
+						<input type="hidden" name="approval_id" value="<?php echo (int) $financial['approval_id']; ?>">
+						<?php wp_nonce_field( 'aperture_fulfill_manually_' . $project_id . '_' . $financial['approval_id'] ); ?>
+						<p>
+							<button type="submit" class="button"><?php esc_html_e( 'Fulfill Manually', 'aperture-core' ); ?></button>
+							<span><?php esc_html_e( 'Prepare the approved photos on your workstation. Studio saves the work list and emails you a copy.', 'aperture-core' ); ?></span>
+						</p>
+					</form>
+				<?php endif; ?>
+
 				<?php if ( $can_deliver && array() === $release_blockers && in_array( $release_status, array( 'none', 'expired' ), true ) && $plan ) : ?>
 					<div class="aperture-action-group">
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
@@ -1817,7 +1849,7 @@ final class Admin {
 							<input type="hidden" name="plan_hash" value="<?php echo esc_attr( $plan['plan_hash'] ); ?>">
 							<?php wp_nonce_field( 'aperture_release_project_' . $project_id . '_' . $plan['plan_hash'] ); ?>
 							<p>
-								<button type="submit" class="button button-primary"><?php esc_html_e( 'Release Gallery to Client', 'aperture-core' ); ?></button>
+								<button type="submit" class="button button-primary"><?php esc_html_e( 'Create Private ZIP Release', 'aperture-core' ); ?></button>
 								<span><?php esc_html_e( 'Packages exactly the approved finals into a private ZIP and issues a limited download grant.', 'aperture-core' ); ?></span>
 							</p>
 						</form>
@@ -2007,11 +2039,8 @@ final class Admin {
 						</td>
 					</tr>
 					<tr>
-						<th><label for="ap_zip_limit"><?php esc_html_e( 'ZIP input limit (MiB)', 'aperture-core' ); ?></label></th>
-						<td>
-							<input type="number" id="ap_zip_limit" name="max_zip_mb" min="1" max="512" value="<?php echo (int) ( Media::zip_limit() / 1048576 ); ?>">
-							<p class="description"><?php esc_html_e( 'Shared hosting default is 128 MiB. Increase only after testing disk quota and request time on this host.', 'aperture-core' ); ?></p>
-						</td>
+						<th scope="row"><?php esc_html_e( 'Private ZIP limit', 'aperture-core' ); ?></th>
+						<td><?php esc_html_e( 'Under 12 MiB', 'aperture-core' ); ?></td>
 					</tr>
 					<tr>
 						<th><label for="ap_invite_days"><?php esc_html_e( 'Invitation Lifetime (days)', 'aperture-core' ); ?></label></th>
@@ -2087,7 +2116,6 @@ final class Admin {
 			120
 		);
 		$next['storage_root']   = $storage;
-		$next['max_zip_mb']     = self::bounded_int( Security::posted_identifier( 'max_zip_mb' ), 1, 512, (int) ( Media::zip_limit() / 1048576 ) );
 		$next['max_upload_mb']  = self::bounded_int( isset( $_POST['max_upload_mb'] ) && is_scalar( $_POST['max_upload_mb'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['max_upload_mb'] ) ) : null, 1, 64, (int) $current['max_upload_mb'] );
 		$next['max_upload_mp']  = self::bounded_int( Security::posted_identifier( 'max_upload_mp' ), 1, 64, (int) ( Media::upload_limits()['pixels'] / 1000000 ) );
 		$next['invite_days']    = self::bounded_int( isset( $_POST['invite_days'] ) && is_scalar( $_POST['invite_days'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['invite_days'] ) ) : null, 1, 60, (int) $current['invite_days'] );
@@ -2098,6 +2126,7 @@ final class Admin {
 			$next['contact_revision'] = (int) $current['contact_revision'] + 1;
 		}
 
+		unset( $next['max_zip_mb'] );
 		update_option( 'aperture_core_settings', $next, false );
 		Security::audit( 'user:' . $uid, 'settings.save', 'studio:1', 'commit', $contact_changed ? 'contact_updated' : 'saved' );
 
@@ -2254,6 +2283,30 @@ final class Admin {
 	}
 
 	/**
+	 * Render the same upload option on batch and individual forms.
+	 *
+	 * @param int  $limit Effective per-file byte limit.
+	 * @param bool $proof Whether this uploads proofs.
+	 */
+	private static function upload_mode( int $limit, bool $proof ): void {
+		?>
+		<div class="ap-upload-mode">
+			<label><input type="checkbox" name="workstation_prepared" value="1"> <?php esc_html_e( 'Workstation-prepared JPEG', 'aperture-core' ); ?></label>
+			<p class="description">
+				<?php
+				/* translators: %s: effective maximum file size. */
+				printf( esc_html__( 'Limit per file: %s.', 'aperture-core' ), esc_html( (string) size_format( $limit, 2 ) ) );
+				echo ' ';
+				echo $proof
+					? esc_html__( 'Export sRGB JPEGs with orientation and your watermark baked in. Upload finished JPEGs separately under Match Finals.', 'aperture-core' )
+					: esc_html__( 'Upload separately exported sRGB finals with orientation baked in.', 'aperture-core' );
+				?>
+			</p>
+		</div>
+		<?php
+	}
+
+	/**
 	 * Keep database details and temporary paths out of queue responses.
 	 *
 	 * @param string $code Stable upload outcome.
@@ -2261,6 +2314,7 @@ final class Admin {
 	private static function upload_error( string $code ): never {
 		$message = match ( $code ) {
 			'size_limit' => __( 'Export a smaller file. This exceeds the upload limit.', 'aperture-core' ),
+			'prepared_jpeg_invalid' => __( 'Re-export as a three-channel sRGB JPEG with orientation baked into the pixels.', 'aperture-core' ),
 			'pixel_budget' => __( 'Reduce the image dimensions to fit the studio pixel limit.', 'aperture-core' ),
 			'insufficient_memory', 'gd_canvas_failed' => __( 'This image needs more memory than available. Export a smaller copy.', 'aperture-core' ),
 			'disallowed_format', 'tiff_unsupported', 'imagick_failed', 'corrupt_image', 'gd_decode_failed' => __( 'Cannot process this image. Try a fresh JPEG or PNG export.', 'aperture-core' ),
@@ -2593,7 +2647,7 @@ final class Admin {
 			}
 			$reconciled = false;
 			try {
-				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id, '', $operation, $reconciled, $expected_final );
+				$result = Media::ingest_upload( $project_id, $rev, $kind, $file, $parent_id, '', $operation, $reconciled, $expected_final, static fn (): bool => '1' === Security::posted_identifier( 'workstation_prepared' ) );
 			} catch ( \Throwable ) {
 				$result = new \WP_Error( 'ingest_failed' );
 			}
@@ -2613,6 +2667,9 @@ final class Admin {
 		}
 
 		$code = array() === $fail_codes ? 'upload_done' : ( $ok_count > 0 ? 'upload_partial' : 'err_upload_failed' );
+		if ( 0 === $ok_count && in_array( 'prepared_jpeg_invalid', $fail_codes, true ) ) {
+			$code = 'prepared_jpeg_invalid';
+		}
 		if ( in_array( 'commit_uncertain', $fail_codes, true ) ) {
 			$code = 'upload_uncertain';
 		}
@@ -3094,6 +3151,226 @@ final class Admin {
 		self::redirect_project( $project_id, $unknown ? 'payment_uncertain' : 'payment_conflict', 'payments' );
 	}
 
+	/** Record owner fulfillment for the current approved round. */
+	public static function handle_fulfill_manually(): never {
+		self::require_action( 'fulfill_manually' );
+		$project_id  = Security::posted_id( 'project_id' );
+		$approval_id = Security::posted_id( 'approval_id' );
+		Security::require_admin_nonce( wp_verify_nonce( Security::posted_identifier( '_wpnonce' ), 'aperture_fulfill_manually_' . $project_id . '_' . $approval_id ) );
+		self::require_project( $project_id, true );
+		$owner = get_current_user_id();
+		$job   = null;
+
+		$result = Security::transaction(
+			static function ( string $token ) use ( $project_id, $approval_id, $owner, &$job ): bool {
+				/**
+				 * WordPress connection.
+				 *
+				 * @var \wpdb $wpdb
+				 */
+				global $wpdb;
+				$state = self::lock_financial_state( $project_id );
+				if ( null === $state || ! $state['is_release_eligible'] || $approval_id !== $state['approval_id']
+					|| null === $state['approval'] || 'approved' !== ( $state['project']->status ?? null )
+					|| ! Security::is_owner( $owner ) || ! Security::can_deliver_project( $state['project'], $owner ) ) {
+					return false;
+				}
+
+				$revision = filter_var( $state['project']->proofing_revision ?? null, FILTER_VALIDATE_INT );
+				$releases = self::lock_delivery( $project_id );
+				if ( ! is_int( $revision ) || $revision < 1 || null === $releases ) {
+					return false;
+				}
+				foreach ( $releases as $release ) {
+					if ( ( $release->proofing_revision ?? null ) === (string) $revision ) {
+						return false;
+					}
+				}
+				if ( false !== self::manual_receipt( $approval_id ) || array() === self::manual_work_list( $project_id, $revision, $state['approval'] ) ) {
+					return false;
+				}
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Guard the one-way transition on the locked connection.
+				$updated = $wpdb->query( $wpdb->prepare( "UPDATE %i SET status = 'released', updated_at = %s WHERE id = %d AND proofing_revision = %d AND status = 'approved' AND @ap_tx_token = %s", Schema::table( 'projects' ), Security::utc_now(), $project_id, $revision, $token ) ?? '' );
+				if ( 1 !== $updated || ! Security::statement_ok()
+					|| ! Security::audit( 'user:' . $owner, 'release.manual_fulfillment', 'approval_' . $approval_id, 'commit', 'manual_requested', $token ) ) {
+					return false;
+				}
+				$job = array(
+					'state'    => $state,
+					'revision' => $revision,
+					'approval' => $state['approval'],
+				);
+				return true;
+			}
+		);
+		if ( Security::COMMITTED !== $result || null === $job ) {
+			self::delivery_failure( $project_id, 'release.manual_fulfillment', $result, 'manual_conflict' );
+		}
+
+		$sent = self::mail_manual_work_list( $project_id, $owner, $job['revision'], $job['approval'], $job['state'] );
+		self::redirect_project( $project_id, $sent ? 'manual_requested' : 'manual_mail_failed', 'release' );
+	}
+
+	/**
+	 * Read the commit receipt for the globally unique approval.
+	 *
+	 * @param int $approval_id Current approval.
+	 * @return bool|null Null indicates a read failure.
+	 */
+	private static function manual_receipt( int $approval_id ): ?bool {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Check the durable receipt under the project lock or while rendering the current approval.
+		$id = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM %i WHERE subject_ref = %s AND action_key = 'release.manual_fulfillment' AND outcome = 'commit' LIMIT 1", Schema::table( 'audit' ), 'approval_' . $approval_id ) );
+		return Security::statement_ok() ? null !== $id : null;
+	}
+
+	/**
+	 * Resolve the frozen selection in snapshot order and read current comments.
+	 *
+	 * @param int    $project_id Authorized project.
+	 * @param int    $revision   Approval round.
+	 * @param object $approval   Current approval.
+	 * @return array<int, array{label:string, comment:string}> Indexed by approved proof ID.
+	 */
+	private static function manual_work_list( int $project_id, int $revision, object $approval ): array {
+		/**
+		 * WordPress connection.
+		 *
+		 * @var \wpdb $wpdb
+		 */
+		global $wpdb;
+		$ids = self::approved_proof_ids( $approval );
+		if ( array() === $ids ) {
+			return array();
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Scope the proof and comment to the same project and round.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT a.id, a.display_label, s.client_comment FROM %i a LEFT JOIN %i s
+				ON s.asset_id = a.id AND s.project_id = a.project_id AND s.proofing_revision = a.proofing_revision
+				WHERE a.project_id = %d AND a.proofing_revision = %d AND a.asset_kind = 'proof'",
+				Schema::table( 'assets' ),
+				Schema::table( 'selections' ),
+				$project_id,
+				$revision
+			)
+		);
+		if ( ! is_array( $rows ) || ! Security::statement_ok() ) {
+			return array();
+		}
+		$proofs = array();
+		foreach ( $rows as $row ) {
+			if ( $row instanceof \stdClass && is_string( $row->id ) && is_string( $row->display_label ) ) {
+				$proofs[ (int) $row->id ] = array(
+					'label'   => $row->display_label,
+					'comment' => is_string( $row->client_comment ) ? $row->client_comment : '',
+				);
+			}
+		}
+		$list = array();
+		foreach ( $ids as $id ) {
+			if ( ! isset( $proofs[ $id ] ) ) {
+				return array();
+			}
+			$list[ $id ] = $proofs[ $id ];
+		}
+		return $list;
+	}
+
+	/**
+	 * Display the durable work list with duplicate stems identified by proof ID.
+	 *
+	 * @param array<int, array{label:string, comment:string}> $items Approved rows.
+	 */
+	private static function render_manual_work_list( array $items ): void {
+		?>
+		<h3><?php esc_html_e( 'Manual fulfillment requested', 'aperture-core' ); ?></h3>
+		<?php if ( array() === $items ) : ?>
+			<p><?php esc_html_e( 'The approved work list is unavailable. Review the approval before packaging.', 'aperture-core' ); ?></p>
+			<?php return; ?>
+		<?php endif; ?>
+		<?php
+		$stems = array();
+		foreach ( $items as $id => $item ) {
+			$stems[ $id ] = pathinfo( $item['label'], PATHINFO_FILENAME );
+		}
+		$duplicates = array_count_values( array_map( 'strtolower', $stems ) );
+		?>
+		<p><?php /* translators: %d: number of approved photographs. */ printf( esc_html( _n( '%d approved photo', '%d approved photos', count( $items ), 'aperture-core' ) ), count( $items ) ); ?></p>
+		<table class="widefat striped">
+			<thead><tr><th scope="col"><?php esc_html_e( 'Proof ID', 'aperture-core' ); ?></th><th scope="col"><?php esc_html_e( 'Approved filename', 'aperture-core' ); ?></th><th scope="col"><?php esc_html_e( 'Client comment', 'aperture-core' ); ?></th></tr></thead>
+			<tbody>
+				<?php foreach ( $items as $id => $item ) : ?>
+					<tr>
+						<td><?php echo (int) $id; ?></td>
+						<td>
+							<?php echo esc_html( $item['label'] ); ?>
+							<?php if ( $duplicates[ strtolower( $stems[ $id ] ) ] > 1 ) : ?>
+								<strong><?php esc_html_e( 'Duplicate stem. Match by proof ID.', 'aperture-core' ); ?></strong>
+							<?php endif; ?>
+						</td>
+						<td><?php echo esc_html( $item['comment'] ); ?></td>
+					</tr>
+				<?php endforeach; ?>
+			</tbody>
+		</table>
+		<p><label for="ap-lightroom-list"><?php esc_html_e( 'Lightroom filename search list', 'aperture-core' ); ?></label></p>
+		<textarea class="large-text" id="ap-lightroom-list" rows="3" readonly><?php echo esc_textarea( implode( ', ', $stems ) ); ?></textarea>
+		<?php
+	}
+
+	/**
+	 * Send a plain-text work list after a confirmed commit.
+	 *
+	 * @param int    $project_id Authorized project.
+	 * @param int    $owner      Designated owner.
+	 * @param int    $revision   Approved round.
+	 * @param object $approval   Confirmed approval.
+	 * @param array  $state      Committed financial state.
+	 * @phpstan-param FinancialState $state
+	 */
+	private static function mail_manual_work_list( int $project_id, int $owner, int $revision, object $approval, array $state ): bool {
+		$user  = get_userdata( $owner );
+		$items = self::manual_work_list( $project_id, $revision, $approval );
+		if ( ! $user || ! Security::is_owner( $owner ) || ! is_email( $user->user_email ) || array() === $items ) {
+			return false;
+		}
+		$title = $state['project']->title ?? '';
+		$body  = implode(
+			"\n",
+			array(
+				/* translators: 1: project ID, 2: project title. */
+				sprintf( __( 'Project #%1$d — %2$s', 'aperture-core' ), $project_id, is_string( $title ) ? wp_strip_all_tags( $title, true ) : '' ),
+				/* translators: %s: studio client reference. */
+				sprintf( __( 'Client reference #%s', 'aperture-core' ), is_string( $state['project']->client_id ?? null ) ? $state['project']->client_id : '' ),
+				/* translators: 1: proofing round, 2: photo count. */
+				sprintf( __( 'Round %1$d · %2$d approved photos', 'aperture-core' ), $revision, count( $items ) ),
+				/* translators: %s: payment status. */
+				sprintf( __( 'Payment: %s', 'aperture-core' ), $state['payment_required'] ? __( 'Paid', 'aperture-core' ) : __( 'No payment required', 'aperture-core' ) ),
+			)
+		) . "\n\n";
+		foreach ( $items as $id => $item ) {
+			$body .= '#' . $id . ' ' . $item['label'] . "\n";
+			if ( '' !== $item['comment'] ) {
+				$body .= wp_strip_all_tags( $item['comment'] ) . "\n";
+			}
+		}
+		$body .= "\n" . admin_url( 'admin.php?page=aperture-projects&project_id=' . $project_id . '&tab=release' );
+		/* translators: %d: project ID. */
+		$subject = sprintf( __( 'Aperture Studio manual fulfillment for project #%d', 'aperture-core' ), $project_id );
+		try {
+			return wp_mail( $user->user_email, $subject, $body );
+		} catch ( \Throwable ) {
+			return false;
+		}
+	}
+
 	/**
 	 * Handle release project.
 	 *
@@ -3289,7 +3566,8 @@ final class Admin {
 		}
 
 		$financial = self::compute_financial_state( $project, $approval );
-		if ( null === $financial || ! $financial['is_release_eligible'] ) {
+		if ( null === $financial || ! $financial['is_release_eligible'] || null === $financial['approval_id']
+			|| false !== self::manual_receipt( $financial['approval_id'] ) ) {
 			return 'balance_outstanding';
 		}
 
@@ -3351,12 +3629,12 @@ final class Admin {
 					return false;
 				}
 				$current = self::release_plan( $project_id, $rev, $state['approval'], true );
-				if ( ! $current || ! hash_equals( $plan['plan_hash'], $current['plan_hash'] ) || $current['total'] > $current['limit'] ) {
+				if ( ! $current || ! hash_equals( $plan['plan_hash'], $current['plan_hash'] ) || $current['total'] >= $current['limit'] ) {
 					$stale = true;
 					return false;
 				}
 				$rows = self::lock_delivery( $project_id );
-				if ( null === $rows ) {
+				if ( null === $rows || false !== self::manual_receipt( $state['approval_id'] ) ) {
 					return false;
 				}
 				$last = null;
@@ -3446,6 +3724,28 @@ final class Admin {
 	}
 
 	/**
+	 * Validate the ordered proof IDs in an approval snapshot.
+	 *
+	 * @param object $approval Current approval.
+	 * @return list<int>
+	 */
+	private static function approved_proof_ids( object $approval ): array {
+		$json = $approval->selected_asset_ids_json ?? null;
+		$ids  = is_string( $json ) ? json_decode( $json, true ) : null;
+		if ( ! is_array( $ids ) || ! array_is_list( $ids ) || count( $ids ) !== filter_var( $approval->selected_count ?? null, FILTER_VALIDATE_INT ) ) {
+			return array();
+		}
+		$seen = array();
+		foreach ( $ids as $id ) {
+			if ( ! is_int( $id ) || $id < 1 || isset( $seen[ $id ] ) ) {
+				return array();
+			}
+			$seen[ $id ] = true;
+		}
+		return $ids;
+	}
+
+	/**
 	 * Wait for the original project writer to finish before proving absence.
 	 *
 	 * @param int    $project_id Project ID.
@@ -3486,9 +3786,8 @@ final class Admin {
 		 * @var \wpdb $wpdb
 		 */
 		global $wpdb;
-		$json = $approval->selected_asset_ids_json ?? null;
-		$ids  = is_string( $json ) ? json_decode( $json, true ) : null;
-		if ( ! is_array( $ids ) || ! array_is_list( $ids ) || ! $ids || count( $ids ) !== filter_var( $approval->selected_count ?? null, FILTER_VALIDATE_INT ) ) {
+		$ids = self::approved_proof_ids( $approval );
+		if ( array() === $ids ) {
 			return null;
 		}
 		$rows = $locked
@@ -3512,7 +3811,7 @@ final class Admin {
 		$total    = 0;
 		$limit    = Media::zip_limit();
 		foreach ( $ids as $proof ) {
-			if ( ! is_int( $proof ) || $proof < 1 || ! isset( $latest[ $proof ] ) ) {
+			if ( ! isset( $latest[ $proof ] ) ) {
 				return null;
 			}
 			$asset = $latest[ $proof ];
@@ -3930,34 +4229,37 @@ final class Admin {
 		}
 
 		$notices = array(
-			'proofs_removed'       => array( 'success', __( 'Proof removal complete.', 'aperture-core' ) ),
-			'removal_review'       => array( 'error', __( 'Removal could not be fully confirmed. Check the gallery and private storage before retrying.', 'aperture-core' ) ),
-			'owner_set'            => array( 'success', __( 'Studio owner designated.', 'aperture-core' ) ),
-			'setup_complete'       => array( 'success', __( 'Setup complete. Your studio is ready — open your first project when you are.', 'aperture-core' ) ),
-			'settings_saved'       => array( 'success', __( 'Settings saved.', 'aperture-core' ) ),
-			'project_created'      => array( 'success', __( 'Project created.', 'aperture-core' ) ),
-			'assignment_updated'   => array( 'success', __( 'Assignment updated. The change applies to the next request.', 'aperture-core' ) ),
-			'upload_done'          => array( 'success', __( 'Upload complete.', 'aperture-core' ) ),
-			'upload_uncertain'     => array( 'warning', __( 'Studio could not confirm every upload. Check the project files before retrying.', 'aperture-core' ) ),
-			'upload_partial'       => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
-			'invite_revoked'       => array( 'success', __( 'Invitation revoked. Existing proofing sessions can no longer access this gallery.', 'aperture-core' ) ),
-			'invite_review'        => array( 'warning', __( 'Revocation could not be confirmed. Check the current invitation before trying again.', 'aperture-core' ) ),
-			'proofing_reopened'    => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
-			'payment_conflict'     => array( 'error', __( 'The entry or hold change was refused. Review the current ledger before submitting again.', 'aperture-core' ) ),
-			'delivery_uncertain'   => array( 'error', __( 'Delivery could not be confirmed. Review the release and audit history before retrying.', 'aperture-core' ) ),
-			'payment_uncertain'    => array( 'error', __( 'The payment change could not be confirmed. Check the ledger and audit history before retrying.', 'aperture-core' ) ),
-			'payment_recorded'     => array( 'success', __( 'Payment entry recorded.', 'aperture-core' ) ),
-			'hold_cleared'         => array( 'success', __( 'Partial refund hold cleared.', 'aperture-core' ) ),
-			'release_extended'     => array( 'success', __( 'Release expiry extended.', 'aperture-core' ) ),
-			'release_revoked'      => array( 'success', __( 'Release revoked. Client access stops on the next request.', 'aperture-core' ) ),
-			'err_invalid'          => array( 'error', __( 'The submission was incomplete or invalid. Nothing was changed.', 'aperture-core' ) ),
-			'release_plan_stale'   => array( 'error', __( 'The delivery changed. Review the updated preview before releasing again.', 'aperture-core' ) ),
-			'zip_disk_space'       => array( 'error', __( 'Insufficient disk space for the ZIP and 32 MiB reserve. Free space before trying again.', 'aperture-core' ) ),
-			'zip_budget_exceeded'  => array( 'error', __( 'The finals exceed the ZIP input limit. Review the delivery preview.', 'aperture-core' ) ),
-			'err_blocked'          => array( 'error', __( 'That action is blocked by the current project state. Nothing was changed.', 'aperture-core' ) ),
-			'err_upload_failed'    => array( 'error', __( 'No files could be uploaded. Check the file type, size, and pixel limits.', 'aperture-core' ) ),
-			'err_storage'          => array( 'error', __( 'The storage directory was rejected. It must exist or be creatable outside the public web root.', 'aperture-core' ) ),
-			'err_contact_conflict' => array( 'error', __( 'Studio contact details changed since this form was loaded. Reload the settings and save again — the stale submission was refused.', 'aperture-core' ) ),
+			'proofs_removed'        => array( 'success', __( 'Proof removal complete.', 'aperture-core' ) ),
+			'removal_review'        => array( 'error', __( 'Removal could not be fully confirmed. Check the gallery and private storage before retrying.', 'aperture-core' ) ),
+			'owner_set'             => array( 'success', __( 'Studio owner designated.', 'aperture-core' ) ),
+			'setup_complete'        => array( 'success', __( 'Setup complete. Your studio is ready — open your first project when you are.', 'aperture-core' ) ),
+			'settings_saved'        => array( 'success', __( 'Settings saved.', 'aperture-core' ) ),
+			'project_created'       => array( 'success', __( 'Project created.', 'aperture-core' ) ),
+			'assignment_updated'    => array( 'success', __( 'Assignment updated. The change applies to the next request.', 'aperture-core' ) ),
+			'upload_done'           => array( 'success', __( 'Upload complete.', 'aperture-core' ) ),
+			'upload_uncertain'      => array( 'warning', __( 'Studio could not confirm every upload. Check the project files before retrying.', 'aperture-core' ) ),
+			'upload_partial'        => array( 'warning', __( 'Some files were uploaded; others were rejected. Check the counts below.', 'aperture-core' ) ),
+			'invite_revoked'        => array( 'success', __( 'Invitation revoked. Existing proofing sessions can no longer access this gallery.', 'aperture-core' ) ),
+			'invite_review'         => array( 'warning', __( 'Revocation could not be confirmed. Check the current invitation before trying again.', 'aperture-core' ) ),
+			'proofing_reopened'     => array( 'success', __( 'Proofing reopened for a new round. The prior approval is preserved.', 'aperture-core' ) ),
+			'payment_conflict'      => array( 'error', __( 'The entry or hold change was refused. Review the current ledger before submitting again.', 'aperture-core' ) ),
+			'delivery_uncertain'    => array( 'error', __( 'Delivery could not be confirmed. Review the release and audit history before retrying.', 'aperture-core' ) ),
+			'payment_uncertain'     => array( 'error', __( 'The payment change could not be confirmed. Check the ledger and audit history before retrying.', 'aperture-core' ) ),
+			'payment_recorded'      => array( 'success', __( 'Payment entry recorded.', 'aperture-core' ) ),
+			'hold_cleared'          => array( 'success', __( 'Partial refund hold cleared.', 'aperture-core' ) ),
+			'release_extended'      => array( 'success', __( 'Release expiry extended.', 'aperture-core' ) ),
+			'release_revoked'       => array( 'success', __( 'Release revoked. Client access stops on the next request.', 'aperture-core' ) ),
+			'err_invalid'           => array( 'error', __( 'The submission was incomplete or invalid. Nothing was changed.', 'aperture-core' ) ),
+			'release_plan_stale'    => array( 'error', __( 'The delivery changed. Review the updated preview before releasing again.', 'aperture-core' ) ),
+			'zip_disk_space'        => array( 'error', __( 'Insufficient disk space for the ZIP and 32 MiB reserve. Free space before trying again.', 'aperture-core' ) ),
+			'zip_budget_exceeded'   => array( 'error', __( 'The private ZIP must be under 12 MiB including archive overhead. Use smaller exports or choose Fulfill Manually when available.', 'aperture-core' ) ),
+			'manual_requested'      => array( 'success', __( 'Manual fulfillment requested.', 'aperture-core' ) ),
+			'manual_mail_failed'    => array( 'warning', __( 'Manual fulfillment is saved. The owner email could not be sent. Use the work list below.', 'aperture-core' ) ),
+			'err_blocked'           => array( 'error', __( 'That action is blocked by the current project state. Nothing was changed.', 'aperture-core' ) ),
+			'prepared_jpeg_invalid' => array( 'error', __( 'Re-export as a three-channel sRGB JPEG with orientation baked into the pixels.', 'aperture-core' ) ),
+			'err_upload_failed'     => array( 'error', __( 'No files could be uploaded. Check the file type, size, and pixel limits.', 'aperture-core' ) ),
+			'err_storage'           => array( 'error', __( 'The storage directory was rejected. It must exist or be creatable outside the public web root.', 'aperture-core' ) ),
+			'err_contact_conflict'  => array( 'error', __( 'Studio contact details changed since this form was loaded. Reload the settings and save again — the stale submission was refused.', 'aperture-core' ) ),
 		);
 
 		if ( ! isset( $notices[ $code ] ) ) {

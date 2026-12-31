@@ -1,10 +1,10 @@
 # Aperture Studio · Implementation and operations
 
-Use the [roadmap](../product/ROADMAP.md) for scope and the [governance rules](../governance/GOVERNANCE.md) for approvals. This guide covers the [Studio runtime](../../studio/aperture.php) at P0.03.
+Use the [roadmap](../product/ROADMAP.md) for scope and the [governance rules](../governance/GOVERNANCE.md) for approvals. This guide covers the [Studio runtime](../../studio/aperture.php) through PR #23.
 
 ## 1. Deployment and compatibility
 
-Use one WordPress site per studio. Verify the actual web worker, database, storage and HTTPS configuration. The [AD-01 evidence table](../adr/0020-studio-transactions.md) records the target host as UNKNOWN. Local checks establish no production capacity or compatibility claim.
+Use one WordPress site per studio. Verify the actual web worker, database, storage and HTTPS configuration. The [AD-01 evidence table](../adr/0020-studio-transactions.md) records the original host unknowns. [ADR 0021](../adr/0021-shared-host-fulfillment.md) adds Site Health evidence and the proposed Increment 7 delivery rules. Local checks establish no production capacity or compatibility claim.
 
 | Component | Current requirements and checks |
 | --- | --- |
@@ -12,7 +12,7 @@ Use one WordPress site per studio. Verify the actual web worker, database, stora
 | Media | GD JPEG and PNG encoding and decoding, Fileinfo and ZipArchive. TIFF also requires Imagick with TIFF and JPEG support. |
 | Data | Nine Studio InnoDB tables. Owner designation also requires transactional WordPress options and user metadata. Verify advisory lock support and the actual site prefix. |
 | Host | Trusted HTTPS, correct WordPress HTTPS detection, working email and a private writable directory outside every public mapping. Check permissions, free space and temporary paths. |
-| Evidence | Local WordPress 7.2, PHP 8.4.29 and MariaDB 11.8.10. MySQL 8, external persistent caching and the production proxy remain unverified. |
+| Evidence | Local WordPress 7.2, PHP 8.4.29, MariaDB 11.8.10 and MySQL 8.4. Production proxy and private cache behavior still need verification. |
 
 ## Studio setup
 
@@ -20,7 +20,7 @@ Follow the [test studio guide](../wiki/STUDIO-GUIDE.md). Only the designated own
 
 ## 2. Workflow milestones
 
-Studio 1.0.0 accepts per-photograph uploads, issues invitations, captures selections and approvals, records manual payments and delivers matching finals through an authorized individual or ZIP transfer. The current release manifest is JSON. P1 proposes visual management and explicit curation. P2 adds capacity and resumable work. P3 adds the separate public catalog. None of these future increments is a dependency of the current installation.
+Studio 1.0.0 accepts per-photograph uploads, issues invitations, captures selections and approvals, records manual payments and delivers matching finals through an authorized individual or ZIP transfer. The current release manifest is JSON. Visual proof management and batch final matching are available. Owners can record manual fulfillment from the approved work list when they will package and deliver photographs themselves. Manual fulfillment records the choice and emails the owner after commit. The client gallery shows that the photographer is preparing delivery. See [ADR 0021](../adr/0021-shared-host-fulfillment.md). Explicit manifest curation is deferred. P2 adds capacity and resumable work. P3 adds the separate public catalog. None of these future increments is a dependency of the current installation.
 
 ## 3. WordPress integration
 
@@ -32,14 +32,15 @@ Use the Studio plugin directory and its `aperture.php` entry point. Check native
 
 | Studio 1.0.0 operation | Bound |
 | --- | --- |
-| Per file | 10 MiB by default, configurable from 1 to 32 MiB. PHP, WordPress and upstream request limits can be tighter. |
-| Decoded dimensions | At most 25,000,000 pixels per upload |
-| Proof rendering | Watermarked JPEG, longest edge up to 1,800 pixels |
-| Synchronous ZIP | At most 64 MiB of aggregate source bytes |
+| Per file | 10 MiB by default, configurable from 1 to 64 MiB. PHP, WordPress and upstream request limits can be tighter. |
+| Decoded dimensions | 25 MP by default, configurable up to 64 MP, subject to available memory |
+| Studio-rendered proof | Watermarked JPEG, longest edge up to 1,800 pixels |
+| Workstation-prepared JPEG | Export as sRGB with orientation and any proof watermark baked in. The uploader keeps compressed image data and structurally valid RGB ICC profiles up to 16 KiB. It strips EXIF, IPTC, XMP, thumbnails and comments. File and pixel limits apply. |
+| Synchronous ZIP | Under 12 MiB (12,582,912 bytes) for the combined inputs and the finished archive, including ZIP overhead. The limit applies to new builds and restoration builds. |
 
 The current uploader processes multipart files independently. Use exact project directories under the private root. Ingestion alone handles `originals/p{id}`. Delivery reads authorized files under `proofs/p{id}`, `finals/p{id}` and `archives/p{id}`. A hard worker termination can leave files for reconciliation. Avoid automatic deletion based only on age or extension.
 
-Before P1.1 resolve material upload and preview constraints on the target host. A future browser preflight should use the lower of the configured Studio limit in bytes and `wp_max_upload_size()`, account for the entire request and preserve server-side validation.
+The upload form displays the lower of the configured Studio limit and `wp_max_upload_size()`. A queued file keeps its selected preparation mode across interruptions and retries. Each multipart request must also fit the host POST limit. The server revalidates each upload.
 
 ## 5. Records and schema scope
 

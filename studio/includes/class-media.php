@@ -18,6 +18,8 @@ final class Media {
 
 	public const MAX_PIXELS = 64_000_000; // Hard ceiling. The default is 25 MP.
 
+	private const ZIP_LIMIT = 12 * 1024 * 1024;
+
 	private const ALLOWED_MIMES = array(
 		'image/jpeg' => 'jpg',
 		'image/png'  => 'png',
@@ -113,15 +115,17 @@ final class Media {
 	 * Validate, store untouched original privately, and generate metadata-stripped derivative
 	 * (watermarked proof for 'proof', clean delivery copy for 'final').
 	 *
-	 * @param int      $project_id      Project the asset belongs to.
-	 * @param int      $revision        Proofing revision number.
-	 * @param string   $kind            Asset kind: 'proof' or 'final'.
-	 * @param array    $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
-	 * @param int      $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
-	 * @param string   $expected_sha256 Optional expected SHA-256 hex digest to verify against.
-	 * @param string   $operation       Optional stable queue operation ID.
-	 * @param bool     $reconciled      True when returning a previous receipt.
-	 * @param int|null $expected_final Final shown during review, zero for an empty slot, null for legacy forms.
+	 * @param int           $project_id      Project the asset belongs to.
+	 * @param int           $revision        Proofing revision number.
+	 * @param string        $kind            Asset kind: 'proof' or 'final'.
+	 * @param array         $file            One $_FILES entry (tmp_name is never unslashed; WordPress does not slash $_FILES).
+	 * @param int           $parent_asset_id Parent proof asset ID for finals, 0 otherwise.
+	 * @param string        $expected_sha256 Optional expected SHA-256 hex digest to verify against.
+	 * @param string        $operation       Optional stable queue operation ID.
+	 * @param bool          $reconciled      True when returning a previous receipt.
+	 * @param int|null      $expected_final Final shown during review, zero for an empty slot, null for legacy forms.
+	 * @param bool|\Closure $prepared_jpeg Workstation JPEG choice, optionally read after reconciliation.
+	 * @phpstan-param bool|(\Closure(): bool) $prepared_jpeg
 	 * @return int|\WP_Error New asset ID, or an error.
 	 */
 	public static function ingest_upload(
@@ -133,7 +137,8 @@ final class Media {
 		string $expected_sha256 = '',
 		string $operation = '',
 		bool &$reconciled = false,
-		?int $expected_final = null
+		?int $expected_final = null,
+		bool|\Closure $prepared_jpeg = false
 	): int|\WP_Error {
 		if ( ! in_array( $kind, array( 'proof', 'final' ), true ) ) {
 			return new \WP_Error( 'bad_kind', __( 'Invalid asset category.', 'aperture-core' ) );
@@ -183,7 +188,8 @@ final class Media {
 			}
 		}
 
-		$dims = @getimagesize( $tmp_name );
+		$prepared_jpeg = $prepared_jpeg instanceof \Closure ? $prepared_jpeg() : $prepared_jpeg;
+		$dims          = @getimagesize( $tmp_name );
 		if ( ! is_array( $dims ) || 0 >= $dims[0] || 0 >= $dims[1] ) {
 			return new \WP_Error( 'corrupt_image', __( 'Image dimensions could not be verified.', 'aperture-core' ) );
 		}
@@ -198,9 +204,17 @@ final class Media {
 			return new \WP_Error( 'tiff_unsupported', __( 'TIFF processing is unavailable; export JPEG or PNG locally before uploading.', 'aperture-core' ) );
 		}
 
-		// GD keeps both rasters alive while resampling. Allow 50% extra for codec overhead.
-		$scale = 'proof' === $kind ? min( 1, 1800 / max( $width, $height ) ) : 1;
-		$work  = ( $width * $height + ceil( $width * $scale ) * ceil( $height * $scale ) ) * 6;
+		if ( $prepared_jpeg ) {
+			if ( 'image/jpeg' !== $mime || IMAGETYPE_JPEG !== $dims[2] || 3 !== ( $dims['channels'] ?? 0 ) ) {
+				return new \WP_Error( 'prepared_jpeg_invalid', __( 'Export a three-channel sRGB JPEG for workstation-prepared upload.', 'aperture-core' ) );
+			}
+			// Allow for the source string, output string and temporary copies.
+			$work = 4 * $byte_size;
+		} else {
+			// GD keeps both rasters alive while resampling. Allow 50% extra for codec overhead.
+			$scale = 'proof' === $kind ? min( 1, 1800 / max( $width, $height ) ) : 1;
+			$work  = ( $width * $height + ceil( $width * $scale ) * ceil( $height * $scale ) ) * 6;
+		}
 		if ( $work > self::image_budget() ) {
 			return new \WP_Error( 'insufficient_memory' );
 		}
@@ -250,7 +264,7 @@ final class Media {
 			if ( false === $copy || ! chmod( $deriv_dest, 0640 ) ) {
 				return new \WP_Error( 'store_failed' );
 			}
-			$rendered = self::render_clean_derivative( $tmp_name, $mime, $copy, $is_proof, $is_proof ? (string) $settings['watermark_text'] : '' );
+			$rendered = $prepared_jpeg ? self::render_prepared_jpeg( $original, $copy, $byte_size ) : self::render_clean_derivative( $tmp_name, $mime, $copy, $is_proof, $is_proof ? (string) $settings['watermark_text'] : '' );
 			if ( is_wp_error( $rendered ) ) {
 				return $rendered;
 			}
@@ -260,7 +274,8 @@ final class Media {
 			}
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid output must not expose the private path in a warning.
 			$metadata = @getimagesize( $deriv_dest );
-			if ( false === $metadata || $metadata['mime'] !== $output ) {
+			if ( false === $metadata || $metadata['mime'] !== $output
+				|| ( $prepared_jpeg && ( $metadata[0] !== $width || $metadata[1] !== $height || IMAGETYPE_JPEG !== $metadata[2] ) ) ) {
 				return new \WP_Error( 'derivative_invalid' );
 			}
 			// GD may return true on a short write. Require the encoder's end marker.
@@ -360,6 +375,291 @@ final class Media {
 			self::finish_upload_file( $project_id, $deriv_folder, $derivative_key, $copy, $keep );
 			self::finish_upload_file( $project_id, 'originals', $orig_key, $original, $keep );
 		}
+	}
+
+	/**
+	 * Create a private derivative from the preflighted and pinned upload.
+	 *
+	 * @param resource $original Stored original handle.
+	 * @param resource $copy     Exclusive derivative handle.
+	 * @param int      $bytes    Verified source length.
+	 */
+	private static function render_prepared_jpeg( $original, $copy, int $bytes ): true|\WP_Error {
+		$data  = rewind( $original ) ? stream_get_contents( $original, $bytes + 1 ) : false;
+		$clean = is_string( $data ) && strlen( $data ) === $bytes ? self::strip_jpeg_metadata( $data ) : null;
+		if ( null === $clean ) {
+			return new \WP_Error( 'prepared_jpeg_invalid', __( 'Re-export as a standard sRGB JPEG with orientation baked into the pixels.', 'aperture-core' ) );
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.PHP.NoSilencedErrors.Discouraged -- Write to the exclusive derivative handle and redact filesystem failures.
+		if ( @fwrite( $copy, $clean ) !== strlen( $clean ) ) {
+			return new \WP_Error( 'derivative_invalid' );
+		}
+		return true;
+	}
+
+	/**
+	 * Read an unsigned big-endian word after the caller bounds the field.
+	 *
+	 * @param string $data Segment bytes.
+	 * @param int    $pos  Byte offset.
+	 */
+	private static function jpeg_word( string $data, int $pos ): int {
+		return ( ord( $data[ $pos ] ) << 8 ) | ord( $data[ $pos + 1 ] );
+	}
+
+	/**
+	 * Accept absent or top-left orientation in a bounded TIFF IFD0.
+	 *
+	 * @param string $tiff TIFF bytes after the Exif signature.
+	 */
+	private static function jpeg_orientation_is_upright( string $tiff ): bool {
+		$order = substr( $tiff, 0, 4 );
+		if ( strlen( $tiff ) < 14 || ! in_array( $order, array( "II\x2a\0", "MM\0\x2a" ), true ) ) {
+			return false;
+		}
+		$little = 'I' === $order[0];
+		$read   = static function ( int $pos, int $size ) use ( $little, $tiff ): int {
+			$value = 0;
+			for ( $i = 0; $i < $size; ++$i ) {
+				$value = ( $value << 8 ) | ord( $tiff[ $pos + ( $little ? $size - 1 - $i : $i ) ] );
+			}
+			return $value;
+		};
+		$pos    = $read( 4, 4 );
+		if ( $pos < 8 || $pos > strlen( $tiff ) - 6 || $pos % 2 ) {
+			return false;
+		}
+		$count = $read( $pos, 2 );
+		$pos  += 2;
+		if ( $pos + 12 * $count + 4 > strlen( $tiff ) ) {
+			return false;
+		}
+		$seen = false;
+		for ( $i = 0; $i < $count; ++$i, $pos += 12 ) {
+			if ( 0x0112 === $read( $pos, 2 ) ) {
+				if ( $seen || 3 !== $read( $pos + 2, 2 ) || 1 !== $read( $pos + 4, 4 ) || 1 !== $read( $pos + 8, 2 ) ) {
+					return false;
+				}
+				$seen = true;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Bound each quantization or Huffman table to its exact payload.
+	 *
+	 * @param string $data Segment payload.
+	 * @param bool   $huffman Whether this is a Huffman table.
+	 */
+	private static function jpeg_tables_are_valid( string $data, bool $huffman ): bool {
+		$end = strlen( $data );
+		$pos = 0;
+		while ( $pos < $end ) {
+			$info = ord( $data[ $pos++ ] );
+			if ( ( $info & 0xef ) > 3 ) {
+				return false;
+			}
+			if ( ! $huffman ) {
+				$pos += $info < 16 ? 64 : 128;
+				continue;
+			}
+			if ( $pos + 16 > $end ) {
+				return false;
+			}
+			$count = 0;
+			$slots = 1;
+			for ( $i = 0; $i < 16; ++$i ) {
+				$n      = ord( $data[ $pos++ ] );
+				$count += $n;
+				$slots  = 2 * $slots - $n;
+				if ( $slots <= 0 ) {
+					return false;
+				}
+			}
+			if ( ! $count || $count > 256 ) {
+				return false;
+			}
+			$pos += $count;
+		}
+		return $end > 0 && $pos === $end;
+	}
+
+	/**
+	 * Verify the layout of an RGB ICC profile before copying its APP2 chunks.
+	 *
+	 * @param string $icc Concatenated profile data.
+	 */
+	private static function valid_rgb_profile( string $icc ): bool {
+		$size = strlen( $icc );
+		if ( $size < 144 || $size > 16384 || self::profile_integer( $icc, 0 ) !== $size
+			|| 'RGB ' !== substr( $icc, 16, 4 ) || 'acsp' !== substr( $icc, 36, 4 ) ) {
+			return false;
+		}
+
+		$count = self::profile_integer( $icc, 128 );
+		$end   = 132 + 12 * $count;
+		if ( 0 === $count || $end >= $size ) {
+			return false;
+		}
+
+		$tags   = array();
+		$blocks = array();
+		for ( $entry = 132; $entry < $end; $entry += 12 ) {
+			$tag    = substr( $icc, $entry, 4 );
+			$offset = self::profile_integer( $icc, $entry + 4 );
+			$length = self::profile_integer( $icc, $entry + 8 );
+			if ( isset( $tags[ $tag ] ) || $offset % 4 || $offset < $end || $length < 8 || $length > $size - $offset
+				|| ( isset( $blocks[ $offset ] ) && $blocks[ $offset ] !== $length ) ) {
+				return false;
+			}
+			$tags[ $tag ]      = true;
+			$blocks[ $offset ] = $length;
+		}
+
+		ksort( $blocks, SORT_NUMERIC );
+		foreach ( $blocks as $offset => $length ) {
+			$padding = ( 4 - $length % 4 ) % 4;
+			if ( $offset !== $end || str_repeat( "\0", $padding ) !== substr( $icc, $offset + $length, $padding ) ) {
+				return false;
+			}
+			$end += $length + $padding;
+		}
+		return $end === $size;
+	}
+
+	/**
+	 * Read an unsigned big-endian ICC integer from a bounded header or table entry.
+	 *
+	 * @param string $icc Profile data.
+	 * @param int    $pos Byte offset.
+	 */
+	private static function profile_integer( string $icc, int $pos ): int {
+		return ( self::jpeg_word( $icc, $pos ) << 16 ) | self::jpeg_word( $icc, $pos + 2 );
+	}
+
+	/**
+	 * Walk baseline/progressive markers after MIME, dimension and size preflight.
+	 * A null result rejects the entire derivative. No entropy decoding is performed.
+	 *
+	 * @param string $jpeg Private source bytes.
+	 */
+	private static function strip_jpeg_metadata( string $jpeg ): ?string {
+		$size = strlen( $jpeg );
+		if ( ! str_starts_with( $jpeg, "\xff\xd8" ) ) {
+			return null;
+		}
+		$out     = "\xff\xd8";
+		$pos     = 2;
+		$frame   = array();
+		$scanned = array();
+		$exif    = false;
+		$chunks  = 0;
+		$parts   = 0;
+		$icc     = '';
+		$markers = 0;
+		$adobe   = false;
+		while ( $pos < $size && ++$markers <= 1024 ) {
+			if ( "\xff" !== $jpeg[ $pos ] ) {
+				return null;
+			}
+			$pos += strspn( $jpeg, "\xff", $pos );
+			if ( $pos >= $size ) {
+				return null;
+			}
+			$marker = ord( $jpeg[ $pos++ ] );
+			if ( 0xd9 === $marker ) {
+				return $pos === $size && 3 === count( $scanned ) && $chunks === $parts && ( ! $chunks || self::valid_rgb_profile( $icc ) ) ? $out . "\xff\xd9" : null;
+			}
+			if ( $pos + 2 > $size ) {
+				return null;
+			}
+			$length = self::jpeg_word( $jpeg, $pos );
+			if ( $length < 2 || $pos + $length > $size ) {
+				return null;
+			}
+			$data = substr( $jpeg, $pos + 2, $length - 2 );
+			$pos += $length;
+			if ( 0xe1 === $marker && str_starts_with( $data, 'Exif' ) ) {
+				if ( $exif || ! str_starts_with( $data, "Exif\0\0" ) || ! self::jpeg_orientation_is_upright( substr( $data, 6 ) ) ) {
+					return null;
+				}
+				$exif = true;
+				continue;
+			}
+			if ( 0xe2 === $marker && str_starts_with( $data, 'ICC_PROFILE' ) ) {
+				++$chunks;
+				if ( $scanned || $length < 17 || "\0" !== $data[11] || ord( $data[12] ) !== $chunks ) {
+					return null;
+				}
+				$parts = 1 === $chunks ? ord( $data[13] ) : $parts;
+				$icc  .= substr( $data, 14 );
+				if ( $chunks > $parts || ord( $data[13] ) !== $parts || strlen( $icc ) > 16384 ) {
+					return null;
+				}
+			} elseif ( 0xee === $marker && str_starts_with( $data, 'Adobe' ) ) {
+				if ( $adobe || $scanned || 14 !== $length || ord( $data[11] ) > 1 ) {
+					return null;
+				}
+				$adobe = true;
+				$out  .= "\xff\xee\0\x0eAdobe\0\x64\0\0\0\0" . $data[11];
+				continue;
+			} elseif ( 0xfe === $marker || ( $marker >= 0xe0 && $marker <= 0xef ) ) {
+				continue;
+			} elseif ( 0xc0 === $marker || 0xc2 === $marker ) {
+				if ( $frame || 17 !== $length || 8 !== ord( $data[0] ) || 3 !== ord( $data[5] ) || ! self::jpeg_word( $data, 1 ) || ! self::jpeg_word( $data, 3 ) ) {
+					return null;
+				}
+				foreach ( array( 6, 9, 12 ) as $index ) {
+					$frame[ ord( $data[ $index ] ) ] = true;
+				}
+				if ( 3 !== count( $frame ) ) {
+					return null;
+				}
+			} elseif ( 0xda === $marker ) {
+				$n = ord( $data[0] ?? "\0" );
+				if ( $n < 1 || $n > 3 || 6 + 2 * $n !== $length ) {
+					return null;
+				}
+				$ids = array();
+				for ( $i = 0; $i < $n; ++$i ) {
+					$id = ord( $data[ 1 + 2 * $i ] );
+					if ( ! isset( $frame[ $id ] ) || isset( $ids[ $id ] ) ) {
+						return null;
+					}
+					$ids[ $id ] = true;
+				}
+				$scanned += $ids;
+			} elseif ( 0xdb === $marker || 0xc4 === $marker ) {
+				if ( ! self::jpeg_tables_are_valid( $data, 0xc4 === $marker ) ) {
+					return null;
+				}
+			} elseif ( 0xdd !== $marker || 4 !== $length ) {
+				return null;
+			}
+			$out .= "\xff" . chr( $marker ) . substr( $jpeg, $pos - $length, $length );
+			if ( 0xda === $marker ) {
+				$start = $pos;
+				while ( true ) {
+					$next = strpos( $jpeg, "\xff", $pos );
+					if ( false === $next || $next + 1 >= $size ) {
+						return null;
+					}
+					$code = ord( $jpeg[ $next + 1 ] );
+					if ( 0 !== $code && ( $code < 0xd0 || $code > 0xd7 ) ) {
+						if ( $next === $start ) {
+							return null;
+						}
+						$out .= substr( $jpeg, $start, $next - $start );
+						$pos  = $next;
+						break;
+					}
+					$pos = $next + 2;
+				}
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -695,10 +995,9 @@ final class Media {
 		}
 	}
 
-	/** Effective per-archive input budget in bytes. */
+	/** Exclusive byte ceiling for both source files combined and the completed ZIP. */
 	public static function zip_limit(): int {
-		$mb = filter_var( Security::settings()['max_zip_mb'] ?? null, FILTER_VALIDATE_INT );
-		return max( 1, min( 512, is_int( $mb ) ? $mb : 128 ) ) * 1048576;
+		return self::ZIP_LIMIT;
 	}
 
 	/**
@@ -715,7 +1014,7 @@ final class Media {
 			return new \WP_Error( 'empty_release' );
 		}
 		$total = array_sum( array_column( $entries, 'byte_size' ) );
-		if ( $total > self::zip_limit() ) {
+		if ( $total >= self::ZIP_LIMIT ) {
 			return new \WP_Error( 'zip_budget_exceeded' );
 		}
 		$zip_rel  = sprintf( 'archives/p%d/release-r%d-%s.tmp', $project_id, $revision, bin2hex( random_bytes( 12 ) ) );
@@ -761,6 +1060,11 @@ final class Media {
 			}
 			if ( $zip->close() && @chmod( $zip_dest, 0640 ) ) {
 				$staged = self::open_private_file( $project_id, 'archives', $zip_rel );
+				if ( null !== $staged && $staged['size'] >= self::ZIP_LIMIT ) {
+					// Release the handle so the existing failure cleanup removes the archive.
+					unset( $staged );
+					return new \WP_Error( 'zip_budget_exceeded' );
+				}
 				if ( null !== $staged ) {
 					return array(
 						'key'    => $zip_rel,

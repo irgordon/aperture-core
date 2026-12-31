@@ -135,11 +135,11 @@ def post(site, session, url, data, files=None):
     return headers, body
 
 
-def overlap(site, requests, owner=False, delivery=False, while_blocked=None):
+def overlap(site, requests, owner=False, delivery=False, while_blocked=None, project_id=1):
     """Hold a third connection until MariaDB reports both actual waiters."""
     key = 'ap_owner_'+hashlib.sha256(b'studio:wp_').hexdigest()[:40]
     lock = f"SELECT GET_LOCK('{key}', 1)" if owner else (
-        'START TRANSACTION; SELECT id FROM wp_aperture_projects WHERE id=1 FOR UPDATE')
+        f'START TRANSACTION; SELECT id FROM wp_aperture_projects WHERE id={project_id} FOR UPDATE')
     if delivery:
         lock = 'START TRANSACTION; SELECT id FROM wp_aperture_releases WHERE id=1 FOR UPDATE'
     waits = (f"SELECT ID FROM information_schema.PROCESSLIST WHERE STATE='User lock' AND INFO LIKE '%{key}%'"
@@ -150,7 +150,7 @@ def overlap(site, requests, owner=False, delivery=False, while_blocked=None):
             stdin=sp.PIPE, stdout=sp.PIPE, text=True) as blocker:
         blocker.stdin.write(lock+';\n')
         blocker.stdin.flush()
-        if blocker.stdout.readline().strip() != '1':
+        if blocker.stdout.readline().strip() != str(1 if owner or delivery else project_id):
             raise AssertionError('barrier lock')
         jobs = []
         try:
@@ -445,7 +445,9 @@ def refund_delivery(site, fpm, owner, url):
 def delivery_request(session, page, action, op=None):
     forms = html.fromstring(page.content).xpath(f'//form[.//input[@value="{action}"]]')
     form = next(f for f in forms if not op or f.xpath(f'.//input[@name="op" and @value="{op}"]'))
-    data = {i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')}
+    data = {i.get('name'):i.get('value','') for i in form.xpath('.//input[@name]')
+            if i.get('type') not in ('file','submit','button')
+            and (i.get('type') not in ('checkbox','radio') or i.get('checked') is not None)}
     return session, form.get('action'), data
 
 

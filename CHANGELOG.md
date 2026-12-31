@@ -14,7 +14,9 @@ Original supplied ZIP SHA-256 — `02c04481d687ba9462e6e51f33a557b235ca167186330
 - Drop edited finals into **Match Finals** and review matches to approved proofs before uploading. Studio matches unique filename stems regardless of case or extension. Assign ambiguous or unmatched files manually and confirm replacements.
 - If another tab changes a match while a batch is waiting, Studio stops that file and asks you to refresh. Other files continue uploading one at a time.
 - Review the matched finals, ZIP filenames, sizes, access period and download allowance before releasing or restoring a gallery. Studio asks for another review if the delivery changes.
-- ZIP creation now reads from disk and stores JPEGs without recompression. The default input budget is 128 MiB, adjustable from 1 to 512 MiB. When the host reports free space, Studio reserves 32 MiB of headroom.
+- Select **Workstation-prepared JPEG** to upload sRGB exports with orientation and any proof watermark already applied. Studio strips photo metadata while retaining compressed image bytes and a validated RGB profile. The upload form shows the effective per-file limit.
+- Private ZIP inputs and completed archives must each be under 12 MiB. ZIP creation reads files from disk, stores JPEGs without recompression and reserves 32 MiB of headroom when the host reports free space.
+- Owners can choose **Fulfill Manually** for an approved round that clears the payment and hold checks. Studio saves the ordered work list, offers a copyable Lightroom filename list and emails the owner after commit. The client sees a delivery preparation message.
 - Exhausted galleries show their used allowance. Extending expiry is unavailable once the client has used all downloads.
 - Preview the current proofing round from **Proofs & Invite** before sending a link. Owners and assigned staff can review watermarked proofs, pricing, selections and comments without starting a client session.
 - Owners can check the invitation expiry and revoke proofing access on all devices without issuing a replacement or interrupting paid downloads.
