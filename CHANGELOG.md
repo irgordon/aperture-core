@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Clarified the planned workflow for booking, proof approval and final delivery.
+
 ## [0.0.0] — 2026-12-31
 
 - Introduced the Aperture Core plugin and gallery entrance.

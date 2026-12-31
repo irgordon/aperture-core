@@ -14,22 +14,38 @@ Use GitHub's private vulnerability reporting. Do not open a public issue.
 
 ## Private Photograph Storage
 
-- Store uploaded proofs, final photographs, and generated archives in a private directory outside every public web root (including WordPress subdirectories).
+- Store covers and proofs in a private directory outside every public web root (including WordPress subdirectories).
 - Stream authorized images through PHP after checking session access and confirming the resolved file path stays inside the active session's folder.
 - Strip private camera metadata (EXIF, GPS coordinates, XMP, IPTC, comments, and embedded thumbnails) from client-visible proofs while preserving image clarity and intended sRGB color profiles.
 
 ## Access Control & State Changes
 
 - Require WordPress capability checks, same-origin validation, and action-specific nonces on every `wp-admin` mutation.
-- Store client access tokens and download PINs as cryptographic hashes rather than plain text.
+- Store only cryptographic hashes of client access tokens.
 - A session slug identifies a session and grants nothing. Access requires a random, revocable, expiring credential.
 - Require a session-bound CSRF token and a matching `Origin` on client mutations.
-- Lock a download PIN after repeated failures. Use six digits.
 - Freeze client selection submissions into numbered revisions so approved picks and notes stay accurate during editing and billing.
 
-## External Integrations & Payments
+## Agreements and payments
 
-- Keep payment card entry entirely on Square-hosted pages; Aperture stores only invoice references, payment totals in integer cents, and status summaries.
-- Verify cryptographic HMAC signatures and reject duplicate event IDs on incoming webhooks from Google Apps Script and Square.
-- Treat browser redirects after checkout as informational only; confirm payment status server-to-server and require photographer release authorization before unlocking final downloads.
-- An external transfer link is shown only after release checks and MUST expire.
+- Keep signatures and card entry with the external providers. Record agreement
+  and invoice references, confirmation dates, amounts in integer cents and status.
+- Verify the invoice directly with its provider before recording a manual payment.
+  A hosted payment link can expire. Retain the invoice ID when replacing the link.
+- For automated intake and payments, verify webhook signatures and reject
+  repeated event IDs. Retrieve the current invoice before updating payment
+  status. A notification or browser redirect alone cannot authorize release.
+
+## External delivery
+
+Apply the [release conditions](INVARIANTS.md) whenever the portal reveals
+a private gallery link and before a photographer sends a separate transfer.
+Keep private URLs out of public pages and logs.
+
+Record the portal display deadline separately from provider expiry. Set an
+expiry at the provider or arrange manual revocation at the deadline. Hiding
+a link in Aperture cannot invalidate a copy already shared.
+
+If access is revoked or a payment hold arises, suppress the link and flag
+any disclosed destination for review. The photographer revokes access at
+each affected service and records confirmation in the project.
