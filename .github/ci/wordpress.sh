@@ -16,4 +16,4 @@ python3 -m venv "$tmp/venv"
 "$tmp/venv/bin/pip" install -r tests/Integration/studio-requirements.txt
 python3 scripts/build.py
 "$tmp/venv/bin/python" -B tests/Integration/studio_install.py \
-  --wordpress "$tmp/wordpress.zip" --package dist/aperture-core-1.0.0.zip "${options[@]}"
+    --wordpress "$tmp/wordpress.zip" --package dist/aperture-core-1.0.0.zip "${options[@]}"
