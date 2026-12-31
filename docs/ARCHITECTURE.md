@@ -32,6 +32,9 @@ has its own reference, private access and history.
 - **Delivery** tracks the private gallery link, deadlines, release authorization, publication and any separate full-resolution handoff.
 - **Closeout** records invitations, delivery notices, thank-you messages and completion.
 
+The [client workflow diagram](notes/ian-gordon-photography-workflow.md#client-workflow)
+shows how a project moves from inquiry to closeout.
+
 ## Components
 
 | Component | Responsibility |
@@ -84,6 +87,9 @@ The server validates each transition. The stage guides the client’s next
 action. Agreement, payment, editing and delivery status remain independent.
 For example, a fully paid project can still be in editing. Record a declined
 inquiry or cancellation as a project outcome and stop further release.
+
+The [delivery authorization diagram](notes/ian-gordon-photography-workflow.md#delivery-authorization)
+shows when to hold delivery and how to resume after resolving a hold.
 
 Authorization, gallery publication and full-resolution delivery are separate
 events. The project reaches `delivered` once all promised handoffs are recorded.
