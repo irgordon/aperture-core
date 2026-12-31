@@ -41,10 +41,20 @@ See [platform requirements](ARCHITECTURE.md#platform-requirements).
 Use PHP with GD, fileinfo, mbstring and zip. Composer manages development tools.
 See the [tool guide](tools/README.md) for individual commands.
 
-The baseline workflow runs PHP coding standards, static analysis, the route
-test, repository checks and packaging. CI runs on pull
-requests and pushes to main. Review the checks before authorizing a trigger.
-The owner reviews complexity, duplication and scope.
+Use Node.js 26 and npm for development. Run `composer install` and `npm ci`
+from the repository root. Local, pull request, main and release checks use
+the same two commands before packaging.
+
+- `composer check` runs PHP coding standards, static analysis, the route
+  test and repository checks.
+- `npm run lint` runs ESLint on browser JavaScript and Stylelint on CSS
+  under `plugin/`. JavaScript is optional. Adjacent CSS declarations with
+  different values can supply browser fallbacks.
+
+Aim for cyclomatic complexity near 6 and review functions over 10 for clarity.
+These targets are advisory. PHP and JavaScript fail above 15. Nesting fails
+above three levels in PHP, JavaScript and CSS. The owner reviews duplication
+and scope.
 
 ## Completion and release
 

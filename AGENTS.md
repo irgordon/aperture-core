@@ -30,3 +30,8 @@ Read [Invariants](docs/INVARIANTS.md), [Engineering](docs/ENGINEERING.md),
 
 Inspect current classes, functions, constants and variables before introducing
 new ones. Plugin code lives in `plugin/`, tests in `tests/` and scripts in `tools/`.
+
+## Verification
+
+Run `composer check` and `npm run lint` from the repository root.
+See [Engineering](docs/ENGINEERING.md#development-and-checks) for setup and limits.

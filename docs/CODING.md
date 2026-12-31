@@ -17,8 +17,8 @@ Aperture Core keeps its codebase small, readable, and native to WordPress, with 
   it clarifies a responsibility or removes real duplication.
 - Prefer early returns and guard clauses. Avoid placeholder files, unused
   arguments and wrappers for hypothetical future features.
-- Aim for two levels of nesting and cyclomatic complexity of six or less.
-  The upper limits are three nested control structures and complexity ten.
+- Aim for two levels of nesting. Keep sequential guards together when they
+  express one operation. See [engineering limits](ENGINEERING.md#development-and-checks).
 - Aim for focused functions of about 40 lines and three parameters or fewer.
   Review longer signatures or bodies for clarity before splitting them.
 
