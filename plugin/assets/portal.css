@@ -20,8 +20,19 @@ body.ap-portal {
 }
 
 .ap-entrance {
+	width: 100%;
+	min-width: 0;
 	max-width: 34rem;
+	overflow-wrap: anywhere;
 	text-align: center;
+}
+
+.ap-cover {
+	display: block;
+	width: 100%;
+	aspect-ratio: 3 / 2;
+	object-fit: cover;
+	margin: 1.5rem 0;
 }
 
 .ap-eyebrow {

@@ -31,6 +31,13 @@ final class Admin_Form {
 	private ?Admin_Invitation $invitation = null;
 
 	/**
+	 * Optional cover for an existing project.
+	 *
+	 * @var Admin_Cover|null
+	 */
+	private ?Admin_Cover $cover = null;
+
+	/**
 	 * Original email for stale client edits.
 	 *
 	 * @var string
@@ -164,7 +171,7 @@ final class Admin_Form {
 			: $this->db->prepare(
 				'SELECT p.id, p.client_id, p.slug, p.title, p.session_type, p.scheduled_at, p.location, p.inquiry_source, p.inquiry_reference, p.notes,
 				p.stage, p.outcome, p.agreement_signed_at, p.agreement_waived_at, p.deposit_confirmed_at, p.deposit_waived_at,
-				p.access_hash, p.access_revoked_at, p.access_expires_at, c.first_name, c.last_name, c.email
+				p.cover_file, p.cover_x, p.cover_y, p.access_hash, p.access_revoked_at, p.access_expires_at, c.first_name, c.last_name, c.email
 				FROM %i p INNER JOIN %i c ON c.id = p.client_id WHERE p.id = %d',
 				$this->table,
 				$this->db->prefix . 'aperture_clients',
@@ -180,8 +187,13 @@ final class Admin_Form {
 			wp_die( esc_html__( 'Record not found.', 'aperture' ), 404 );
 		}
 		if ( ! $this->client ) {
-			$this->session                   = new Session( $this->id, $record );
-			$this->invitation                = new Admin_Invitation( $record );
+			$this->session    = new Session( $this->id, $record );
+			$this->invitation = new Admin_Invitation( $record );
+			$this->cover      = new Admin_Cover( $this->session, $record );
+			if ( 'preview' === Admin::query( 'cover' ) && is_ssl() && 'GET' === ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) {
+				Media::stream( $this->id, (string) $record['cover_file'] );
+			}
+			wp_enqueue_style( 'aperture-project', plugins_url( 'assets/admin.css', FILE ), array(), VERSION );
 			$this->fields['scheduled_at'][2] = 'booked' === $record['stage'];
 		}
 		$this->saved_email = $record['email'] ?? '';
@@ -204,7 +216,9 @@ final class Admin_Form {
 	public function save(): bool {
 		$invite = Admin::query( 'invitation' );
 		$action = Admin::query( 'booking' );
-		if ( $this->invitation && '' !== $invite ) {
+		if ( $this->cover && 'save' === Admin::query( 'cover' ) ) {
+			$result = $this->cover->submit( $this->db );
+		} elseif ( $this->invitation && '' !== $invite ) {
 			$result = $this->invitation->submit( $invite );
 		} elseif ( $this->session && '' !== $action ) {
 			$result = Admin_Booking::submit( $this->session, $action );
@@ -362,6 +376,7 @@ final class Admin_Form {
 		if ( $this->session ) {
 			Admin_Booking::render( $this->session );
 			$this->invitation?->render();
+			$this->cover?->render();
 			echo '<h2>' . esc_html__( 'Project Details', 'aperture' ) . '</h2>';
 		}
 		$choices = array();

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.5] — Unreleased
+
+- Added private session covers with adjustable framing.
+
 ## [0.0.4] — Unreleased
 
 - Added private session invitations by email, with expiring links and access keys.

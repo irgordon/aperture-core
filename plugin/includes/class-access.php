@@ -29,9 +29,9 @@ final class Access {
 	 *
 	 * @param string $slug      Requested project slug.
 	 * @param bool   $subdomain Dedicated client host.
-	 * @param bool   $exchange  Access-key submission.
+	 * @param string $route     Requested session route.
 	 */
-	public static function serve( string $slug, bool $subdomain, bool $exchange ): never {
+	public static function serve( string $slug, bool $subdomain, string $route ): never {
 		global $wpdb;
 		if ( ! $wpdb instanceof \wpdb || ! Database::is_current() ) {
 			status_header( 404 );
@@ -45,7 +45,7 @@ final class Access {
 		 */
 		$project = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT id, slug, title, stage, outcome, scheduled_at, location, access_hash, access_expires_at, access_revoked_at
+				'SELECT id, slug, title, stage, outcome, scheduled_at, location, cover_file, cover_x, cover_y, access_hash, access_expires_at, access_revoked_at
 				FROM %i WHERE slug = %s',
 				$wpdb->prefix . 'aperture_sessions',
 				$slug
@@ -56,7 +56,8 @@ final class Access {
 			status_header( 404 );
 			exit;
 		}
-		$method = $exchange ? 'POST' : 'GET';
+		$exchange = 'session.action' === $route;
+		$method   = $exchange ? 'POST' : 'GET';
 		if ( $method !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) {
 			header( 'Allow: ' . $method );
 			status_header( 405 );
@@ -67,12 +68,25 @@ final class Access {
 		if ( $exchange ) {
 			$access->exchange();
 		}
-		if ( $access->authenticated() ) {
-			status_header( 200 );
-			require dirname( __DIR__ ) . '/templates/portal.php';
-			exit;
+		if ( ! $access->authenticated() ) {
+			if ( 'session.cover' === $route ) {
+				status_header( 404 );
+				exit;
+			}
+			$access->prompt( false );
 		}
-		$access->prompt( false );
+
+		$id   = (int) $project['id'];
+		$name = (string) $project['cover_file'];
+		if ( 'session.cover' === $route ) {
+			Media::stream( $id, $name );
+		}
+		if ( false !== Media::file( $id, $name ) ) {
+			$cover_url = Router::session_path( $subdomain ) . $slug . '/cover';
+		}
+		status_header( 200 );
+		require dirname( __DIR__ ) . '/templates/portal.php';
+		exit;
 	}
 
 	/**
