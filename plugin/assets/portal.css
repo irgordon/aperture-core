@@ -50,6 +50,28 @@ body.ap-portal {
 	letter-spacing: -0.02em;
 }
 
+.ap-stage {
+	margin: 0 0 1rem;
+	font-weight: 600;
+}
+
+.ap-booking {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 0.75rem 1rem;
+	max-width: 21rem;
+	margin: 1.5rem auto 0;
+	padding-top: 1.25rem;
+	border-top: 1px solid #d9d5cf;
+	text-align: left;
+}
+
+.ap-booking dd {
+	margin: 0;
+	text-align: right;
+	color: var(--ap-muted);
+}
+
 .ap-lead {
 	margin: 0;
 	color: var(--ap-muted);

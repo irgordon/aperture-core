@@ -1,18 +1,8 @@
 (() => {
-	const fragment = window.location.hash;
-	if (!fragment.startsWith('#access=')) {
-		return;
-	}
-
-	window.history.replaceState(null, '', window.location.pathname);
-	const key = fragment.slice(8);
-	if (!/^[A-Za-z0-9_-]{43}$/.test(key)) {
-		return;
-	}
-
-	const openSession = () => {
+	const openSession = (key) => {
 		const form = document.getElementById('ap-access');
-		if (!form) {
+		// The form stays hidden while a previous key exchange is in flight.
+		if (!form || form.hidden) {
 			return;
 		}
 		const opening = document.getElementById('ap-opening');
@@ -30,9 +20,25 @@
 		});
 	};
 
-	if (document.readyState === 'loading') {
-		document.addEventListener('DOMContentLoaded', openSession, { once: true });
-	} else {
-		openSession();
-	}
+	const exchange = () => {
+		const fragment = window.location.hash;
+		if (!fragment.startsWith('#access=')) {
+			return;
+		}
+
+		window.history.replaceState(null, '', window.location.pathname);
+		const key = fragment.slice(8);
+		if (!/^[A-Za-z0-9_-]{43}$/.test(key)) {
+			return;
+		}
+
+		if (document.readyState === 'loading') {
+			document.addEventListener('DOMContentLoaded', () => openSession(key), { once: true });
+		} else {
+			openSession(key);
+		}
+	};
+
+	window.addEventListener('hashchange', exchange);
+	exchange();
 })();

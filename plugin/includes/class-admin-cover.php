@@ -26,20 +26,36 @@ final class Admin_Cover {
 
 	/**
 	 * Identify the cover and framing the photographer reviewed.
+	 *
+	 * @param string $action Save or remove.
 	 */
-	private function scope(): string {
-		return Admin_Booking::nonce_action( $this->session, 'cover-' . $this->record['cover_file'] . '-' . $this->record['cover_x'] . '-' . $this->record['cover_y'] );
+	private function scope( string $action ): string {
+		return Admin_Booking::nonce_action( $this->session, 'cover-' . $action . '-' . $this->record['cover_file'] . '-' . $this->record['cover_x'] . '-' . $this->record['cover_y'] );
 	}
 
 	/**
-	 * Validate both coordinates before handling a replacement.
+	 * Authorize the requested change against the saved cover.
 	 *
-	 * @param \wpdb $db Site database.
+	 * @param \wpdb  $db     Site database.
+	 * @param string $action Save or remove.
 	 */
-	public function submit( \wpdb $db ): true|\WP_Error {
+	public function submit( \wpdb $db, string $action ): true|\WP_Error {
 		$nonce = isset( $_POST['_wpnonce'] ) && is_string( $_POST['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ) : '';
-		if ( ! wp_verify_nonce( $nonce, $this->scope() ) || null !== $this->session->state['outcome'] ) {
+		if ( ! wp_verify_nonce( $nonce, $this->scope( $action ) ) || null !== $this->session->state['outcome'] ) {
 			return Session::conflict();
+		}
+		if ( 'remove' === $action ) {
+			if ( null === $this->record['cover_file'] ) {
+				return Session::conflict();
+			}
+			return $this->save(
+				$db,
+				array(
+					'cover_file' => null,
+					'cover_x'    => 50,
+					'cover_y'    => 50,
+				)
+			);
 		}
 		$limits = array(
 			'options' => array(
@@ -57,7 +73,18 @@ final class Admin_Cover {
 			$data[ $field ] = $point;
 		}
 		$upload = isset( $_FILES['cover'] ) && is_array( $_FILES['cover'] ) ? $_FILES['cover'] : array();
-		$error  = $upload['error'] ?? UPLOAD_ERR_NO_FILE;
+		return $this->prepare( $db, $data, $upload );
+	}
+
+	/**
+	 * Keep the saved JPEG for framing changes or prepare its replacement.
+	 *
+	 * @param \wpdb             $db     Site database.
+	 * @param array<string,int> $data   Validated focal point.
+	 * @param array<mixed>      $upload PHP upload details.
+	 */
+	private function prepare( \wpdb $db, array $data, array $upload ): true|\WP_Error {
+		$error = $upload['error'] ?? UPLOAD_ERR_NO_FILE;
 		if ( UPLOAD_ERR_NO_FILE !== $error ) {
 			$tmp   = $upload['tmp_name'] ?? '';
 			$bytes = UPLOAD_ERR_OK === $error && is_string( $tmp ) ? Jpeg::prepare( $tmp ) : false;
@@ -76,10 +103,10 @@ final class Admin_Cover {
 	}
 
 	/**
-	 * Remove the previous file only after switching to the new one.
+	 * Discard a failed upload or remove the old file after a successful update.
 	 *
-	 * @param \wpdb                    $db   Site database.
-	 * @param array<string,int|string> $data New framing and optional filename.
+	 * @param \wpdb                         $db   Site database.
+	 * @param array<string,int|string|null> $data New framing and optional filename.
 	 */
 	private function save( \wpdb $db, array $data ): true|\WP_Error {
 		$id    = $this->session->id;
@@ -95,8 +122,11 @@ final class Admin_Cover {
 		}
 		$data['updated_at'] = current_time( 'mysql', true );
 		$result             = $db->update( $db->prefix . 'aperture_sessions', $data, $where );
-		if ( isset( $data['cover_file'] ) ) {
-			Media::remove( $id, (string) ( 1 === $result ? $where['cover_file'] : $data['cover_file'] ) );
+		if ( array_key_exists( 'cover_file', $data ) ) {
+			$unused = 1 === $result ? $where['cover_file'] : $data['cover_file'];
+			if ( is_string( $unused ) ) {
+				Media::remove( $id, $unused );
+			}
 		}
 		return 1 === $result ? true : Session::conflict();
 	}
@@ -119,7 +149,7 @@ final class Admin_Cover {
 					<p><a href="<?php echo esc_url( admin_url( 'admin.php?page=aperture-settings' ) ); ?>"><?php esc_html_e( 'Set up private storage in Settings', 'aperture' ); ?></a></p>
 				<?php else : ?>
 					<form method="post" enctype="multipart/form-data" action="<?php echo esc_url( $url . '&cover=save' ); ?>">
-						<input type="hidden" name="_wpnonce" value="<?php echo esc_attr( wp_create_nonce( $this->scope() ) ); ?>">
+						<input type="hidden" name="_wpnonce" value="<?php echo esc_attr( wp_create_nonce( $this->scope( 'save' ) ) ); ?>">
 						<?php if ( $exists ) : ?>
 							<img class="ap-preview" alt="<?php esc_attr_e( 'Current session cover', 'aperture' ); ?>" src="<?php echo esc_url( $url . '&cover=preview' ); ?>" style="object-position: <?php echo esc_attr( (int) $this->record['cover_x'] . '% ' . (int) $this->record['cover_y'] . '%' ); ?>">
 						<?php endif; ?>
@@ -141,6 +171,12 @@ final class Admin_Cover {
 						</fieldset>
 						<?php submit_button( __( 'Save Cover', 'aperture' ), 'secondary' ); ?>
 					</form>
+					<?php if ( $exists ) : ?>
+						<form method="post" action="<?php echo esc_url( $url . '&cover=remove' ); ?>">
+							<input type="hidden" name="_wpnonce" value="<?php echo esc_attr( wp_create_nonce( $this->scope( 'remove' ) ) ); ?>">
+							<p><button type="submit" class="button-link button-link-delete"><?php esc_html_e( 'Remove Cover', 'aperture' ); ?></button></p>
+						</form>
+					<?php endif; ?>
 				<?php endif; ?>
 			</div>
 		</div>

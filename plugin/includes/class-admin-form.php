@@ -216,8 +216,9 @@ final class Admin_Form {
 	public function save(): bool {
 		$invite = Admin::query( 'invitation' );
 		$action = Admin::query( 'booking' );
-		if ( $this->cover && 'save' === Admin::query( 'cover' ) ) {
-			$result = $this->cover->submit( $this->db );
+		$cover  = Admin::query( 'cover' );
+		if ( $this->cover && in_array( $cover, array( 'save', 'remove' ), true ) ) {
+			$result = $this->cover->submit( $this->db, $cover );
 		} elseif ( $this->invitation && '' !== $invite ) {
 			$result = $this->invitation->submit( $invite );
 		} elseif ( $this->session && '' !== $action ) {
