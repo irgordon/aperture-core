@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.3] — Unreleased
+
+- Added project stages, booking confirmations, agreement and deposit waivers, and options to decline or cancel a project.
+
 ## [0.0.2] — Unreleased
 
 - Added client and project management in WordPress, shared email warnings and a configurable project reference prefix.

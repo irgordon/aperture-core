@@ -100,7 +100,8 @@ final class Admin {
 
 		self::require_origin();
 		if ( $this->form->save() ) {
-			wp_safe_redirect( admin_url( 'admin.php?page=' . $this->page . '&notice=saved' ) );
+			$url = 'aperture' === $this->page && $id ? Admin_Booking::url( $id ) : admin_url( 'admin.php?page=' . $this->page );
+			wp_safe_redirect( $url . '&notice=saved' );
 			exit;
 		}
 	}

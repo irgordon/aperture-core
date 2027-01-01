@@ -77,7 +77,7 @@ final class Admin_List {
 				$like,
 				$like
 			);
-			$select = "SELECT p.id, p.title, p.reference, CONCAT_WS(' ', c.first_name, c.last_name) AS client, p.stage";
+			$select = "SELECT p.id, p.title, p.reference, CONCAT_WS(' ', c.first_name, c.last_name) AS client, p.stage, COALESCE(p.outcome, '') AS outcome";
 			$order  = 'ORDER BY p.id DESC';
 		}
 
@@ -193,7 +193,7 @@ final class Admin_List {
 			<?php else : ?>
 				<td><?php echo esc_html( $row['reference'] ); ?></td>
 				<td><?php echo esc_html( $row['client'] ); ?></td>
-				<td><?php echo esc_html( 'inquiry' === $row['stage'] ? __( 'Inquiry', 'aperture' ) : $row['stage'] ); ?></td>
+				<td><?php echo esc_html( Admin_Booking::status( $row['stage'], $row['outcome'] ) ); ?></td>
 			<?php endif; ?>
 		</tr>
 		<?php

@@ -17,6 +17,13 @@ defined( 'ABSPATH' ) || exit;
 final class Admin_Form {
 
 	/**
+	 * Saved project state, independent of the editable fields.
+	 *
+	 * @var Session|null
+	 */
+	private ?Session $session = null;
+
+	/**
 	 * Whether this form edits a client.
 	 *
 	 * @var bool
@@ -133,9 +140,10 @@ final class Admin_Form {
 	private function load_record(): void {
 		$sql = $this->client
 			? 'SELECT first_name, last_name, email, phone FROM %i WHERE id = %d'
-			: 'SELECT title, session_type, scheduled_at, location, inquiry_source, inquiry_reference, notes FROM %i WHERE id = %d';
+			: 'SELECT title, session_type, scheduled_at, location, inquiry_source, inquiry_reference, notes,
+				stage, outcome, agreement_signed_at, agreement_waived_at, deposit_confirmed_at, deposit_waived_at, access_hash, access_revoked_at FROM %i WHERE id = %d';
 		/**
-		 * Editable columns only.
+		 * Editable fields and saved booking state.
 		 *
 		 * @var array<string,string|null>|null $record
 		 */
@@ -143,7 +151,11 @@ final class Admin_Form {
 		if ( ! $record ) {
 			wp_die( esc_html__( 'Record not found.', 'aperture' ), 404 );
 		}
-		$this->values = $record;
+		if ( ! $this->client ) {
+			$this->session                   = new Session( $this->id, $record );
+			$this->fields['scheduled_at'][2] = 'booked' === $record['stage'];
+		}
+		$this->values = array_intersect_key( $record, $this->fields );
 		if ( ! empty( $record['scheduled_at'] ) ) {
 			$this->values['scheduled_at'] = get_date_from_gmt( $record['scheduled_at'], 'Y-m-d\TH:i' );
 		}
@@ -153,15 +165,36 @@ final class Admin_Form {
 	 * Bind the form nonce to its screen and record.
 	 */
 	private function nonce_action(): string {
-		return $this->page . '-save-' . $this->id;
+		return $this->session ? Admin_Booking::nonce_action( $this->session, 'details' ) : $this->page . '-save-' . $this->id;
 	}
 
 	/**
 	 * Validate before writing any field.
 	 */
 	public function save(): bool {
-		check_admin_referer( $this->nonce_action() );
-		$previous_email = $this->values['email'] ?? null;
+		$action = Admin::query( 'booking' );
+		if ( $this->session && '' !== $action ) {
+			$result = Admin_Booking::submit( $this->session, $action );
+			if ( is_wp_error( $result ) ) {
+				$this->errors['form'] = $result->get_error_message();
+				return false;
+			}
+			return true;
+		}
+		return $this->save_details();
+	}
+
+	/**
+	 * Process only editable fields, never lifecycle columns.
+	 */
+	private function save_details(): bool {
+		$nonce = isset( $_POST['_wpnonce'] ) && is_string( $_POST['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ) : '';
+		if ( ! wp_verify_nonce( $nonce, $this->nonce_action() ) || isset( $this->session->state['outcome'] ) ) {
+			$this->errors['form'] = $this->session ? Session::conflict()->get_error_message() : __( 'This form has expired. Refresh the page and try again.', 'aperture' );
+			return false;
+		}
+		$original = $this->values;
+
 		foreach ( $this->fields as $key => [ , $max, $required ] ) {
 			$raw   = isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) ? trim( wp_unslash( $_POST[ $key ] ) ) : '';
 			$value = $this->validate( $key, $raw );
@@ -178,12 +211,12 @@ final class Admin_Form {
 
 		if ( $this->client ) {
 			$confirmed = isset( $_POST['confirmed_duplicate_email'] ) && is_string( $_POST['confirmed_duplicate_email'] ) ? trim( wp_unslash( $_POST['confirmed_duplicate_email'] ) ) : '';
-			if ( $previous_email !== $this->values['email'] && strtolower( $confirmed ) !== $this->values['email'] && $this->duplicate_email() ) {
+			if ( ( $original['email'] ?? null ) !== $this->values['email'] && strtolower( $confirmed ) !== $this->values['email'] && $this->duplicate_email() ) {
 				return false;
 			}
 		}
 
-		return $this->write();
+		return ( $this->id && $original === $this->values ) || $this->write();
 	}
 
 	/**
@@ -266,7 +299,12 @@ final class Admin_Form {
 		}
 		$data['updated_at'] = gmdate( 'Y-m-d H:i:s' );
 		if ( $this->id ) {
-			$result = $this->db->update( $this->table, $data, array( 'id' => $this->id ) );
+			$where  = array( 'id' => $this->id ) + ( $this->session->state ?? array() );
+			$result = $this->db->update( $this->table, $data, $where );
+			if ( $this->session && 0 === $result ) {
+				$this->errors['form'] = Session::conflict()->get_error_message();
+				return false;
+			}
 		} else {
 			$data['created_at'] = $data['updated_at'];
 			$result             = $this->db->insert( $this->table, $data );
@@ -283,6 +321,11 @@ final class Admin_Form {
 	 */
 	public function render(): void {
 		echo '<h1>' . esc_html( $this->heading ) . '</h1>';
+		$this->notices();
+		if ( $this->session ) {
+			Admin_Booking::render( $this->session );
+			echo '<h2>' . esc_html__( 'Project Details', 'aperture' ) . '</h2>';
+		}
 		$choices = array();
 		if ( isset( $this->fields['client_id'] ) ) {
 			$choices = $this->clients();
@@ -291,6 +334,16 @@ final class Admin_Form {
 				return;
 			}
 		}
+		$this->details( $choices );
+	}
+
+	/**
+	 * Show the result above the relevant forms.
+	 */
+	private function notices(): void {
+		if ( $this->session && ! $this->errors && 'saved' === Admin::query( 'notice' ) ) {
+			wp_admin_notice( __( 'Project saved.', 'aperture' ), array( 'type' => 'success' ) );
+		}
 		if ( $this->errors ) {
 			$message = $this->client ? __( 'Client not saved. Check the highlighted fields.', 'aperture' ) : __( 'Project not saved. Check the highlighted fields.', 'aperture' );
 			wp_admin_notice( $this->errors['form'] ?? $message, array( 'type' => 'error' ) );
@@ -298,8 +351,18 @@ final class Admin_Form {
 		if ( $this->warning ) {
 			wp_admin_notice( $this->warning, array( 'type' => 'warning' ) );
 		}
+	}
+
+	/**
+	 * Leave closed projects available for reference only.
+	 *
+	 * @param list<array{id:string,name:string,email:string}> $choices Available clients.
+	 */
+	private function details( array $choices ): void {
+		$closed = isset( $this->session->state['outcome'] );
 		?>
-		<form method="post">
+		<form method="post" action="<?php echo esc_url( $this->session ? Admin_Booking::url( $this->id ) : '' ); ?>">
+			<fieldset <?php disabled( $closed ); ?>>
 			<?php wp_nonce_field( $this->nonce_action(), '_wpnonce', false ); ?>
 			<?php if ( $this->warning ) : ?>
 				<input type="hidden" name="confirmed_duplicate_email" value="<?php echo esc_attr( $this->values['email'] ?? '' ); ?>">
@@ -317,10 +380,13 @@ final class Admin_Form {
 					</tr>
 				<?php endforeach; ?>
 			</table>
+			</fieldset>
+			<?php if ( ! $closed ) : ?>
 			<p class="submit">
 				<?php submit_button( $this->button, 'primary', 'submit', false ); ?>
 				<a class="button-link" href="<?php echo esc_url( admin_url( 'admin.php?page=' . $this->page ) ); ?>"><?php esc_html_e( 'Cancel', 'aperture' ); ?></a>
 			</p>
+			<?php endif; ?>
 		</form>
 		<?php
 	}
