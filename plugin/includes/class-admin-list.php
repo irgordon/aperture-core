@@ -109,7 +109,13 @@ final class Admin_List {
 		<hr class="wp-header-end">
 		<?php
 		if ( 'saved' === Admin::query( 'notice' ) ) {
-			wp_admin_notice( $this->clients ? __( 'Client saved.', 'aperture' ) : __( 'Project saved.', 'aperture' ), array( 'type' => 'success' ) );
+			$message = $this->clients ? __( 'Client saved.', 'aperture' ) : __( 'Project saved.', 'aperture' );
+			$count   = (int) Admin::query( 'revoked' );
+			if ( $this->clients && $count > 0 ) {
+				/* translators: %d: Number of revoked invitations. */
+				$message .= ' ' . sprintf( _n( '%d active invitation was revoked because the email address changed.', '%d active invitations were revoked because the email address changed.', $count, 'aperture' ), $count );
+			}
+			wp_admin_notice( $message, array( 'type' => 'success' ) );
 		}
 		?>
 		<form method="get" action="admin.php">

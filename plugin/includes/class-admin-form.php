@@ -24,6 +24,27 @@ final class Admin_Form {
 	private ?Session $session = null;
 
 	/**
+	 * Private access controls for the current project.
+	 *
+	 * @var Admin_Invitation|null
+	 */
+	private ?Admin_Invitation $invitation = null;
+
+	/**
+	 * Original email for stale client edits.
+	 *
+	 * @var string
+	 */
+	private string $saved_email = '';
+
+	/**
+	 * Number of invitations revoked by a client email change.
+	 *
+	 * @var int
+	 */
+	public int $revoked = 0;
+
+	/**
 	 * Whether this form edits a client.
 	 *
 	 * @var bool
@@ -139,23 +160,32 @@ final class Admin_Form {
 	 */
 	private function load_record(): void {
 		$sql = $this->client
-			? 'SELECT first_name, last_name, email, phone FROM %i WHERE id = %d'
-			: 'SELECT title, session_type, scheduled_at, location, inquiry_source, inquiry_reference, notes,
-				stage, outcome, agreement_signed_at, agreement_waived_at, deposit_confirmed_at, deposit_waived_at, access_hash, access_revoked_at FROM %i WHERE id = %d';
+			? $this->db->prepare( 'SELECT first_name, last_name, email, phone FROM %i WHERE id = %d', $this->table, $this->id )
+			: $this->db->prepare(
+				'SELECT p.id, p.client_id, p.slug, p.title, p.session_type, p.scheduled_at, p.location, p.inquiry_source, p.inquiry_reference, p.notes,
+				p.stage, p.outcome, p.agreement_signed_at, p.agreement_waived_at, p.deposit_confirmed_at, p.deposit_waived_at,
+				p.access_hash, p.access_revoked_at, p.access_expires_at, c.first_name, c.last_name, c.email
+				FROM %i p INNER JOIN %i c ON c.id = p.client_id WHERE p.id = %d',
+				$this->table,
+				$this->db->prefix . 'aperture_clients',
+				$this->id
+			);
 		/**
 		 * Editable fields and saved booking state.
 		 *
 		 * @var array<string,string|null>|null $record
 		 */
-		$record = $this->db->get_row( $this->db->prepare( $sql, $this->table, $this->id ), ARRAY_A );
+		$record = $this->db->get_row( $sql, ARRAY_A );
 		if ( ! $record ) {
 			wp_die( esc_html__( 'Record not found.', 'aperture' ), 404 );
 		}
 		if ( ! $this->client ) {
 			$this->session                   = new Session( $this->id, $record );
+			$this->invitation                = new Admin_Invitation( $record );
 			$this->fields['scheduled_at'][2] = 'booked' === $record['stage'];
 		}
-		$this->values = array_intersect_key( $record, $this->fields );
+		$this->saved_email = $record['email'] ?? '';
+		$this->values      = array_intersect_key( $record, $this->fields );
 		if ( ! empty( $record['scheduled_at'] ) ) {
 			$this->values['scheduled_at'] = get_date_from_gmt( $record['scheduled_at'], 'Y-m-d\TH:i' );
 		}
@@ -165,23 +195,27 @@ final class Admin_Form {
 	 * Bind the form nonce to its screen and record.
 	 */
 	private function nonce_action(): string {
-		return $this->session ? Admin_Booking::nonce_action( $this->session, 'details' ) : $this->page . '-save-' . $this->id;
+		return $this->session ? Admin_Booking::nonce_action( $this->session, 'details' ) : $this->page . '-save-' . $this->id . '-' . $this->saved_email;
 	}
 
 	/**
 	 * Validate before writing any field.
 	 */
 	public function save(): bool {
+		$invite = Admin::query( 'invitation' );
 		$action = Admin::query( 'booking' );
-		if ( $this->session && '' !== $action ) {
+		if ( $this->invitation && '' !== $invite ) {
+			$result = $this->invitation->submit( $invite );
+		} elseif ( $this->session && '' !== $action ) {
 			$result = Admin_Booking::submit( $this->session, $action );
-			if ( is_wp_error( $result ) ) {
-				$this->errors['form'] = $result->get_error_message();
-				return false;
-			}
-			return true;
+		} else {
+			return $this->save_details();
 		}
-		return $this->save_details();
+		if ( is_wp_error( $result ) ) {
+			$this->errors['form'] = $result->get_error_message();
+			return false;
+		}
+		return $result;
 	}
 
 	/**
@@ -298,11 +332,14 @@ final class Admin_Form {
 			$data['scheduled_at'] = get_gmt_from_date( str_replace( 'T', ' ', $data['scheduled_at'] ) . ':00' );
 		}
 		$data['updated_at'] = gmdate( 'Y-m-d H:i:s' );
-		if ( $this->id ) {
-			$where  = array( 'id' => $this->id ) + ( $this->session->state ?? array() );
+		if ( $this->client && $this->id && strtolower( $this->saved_email ) !== $data['email'] ) {
+			$result        = Invitation::change_email( $this->id, $this->saved_email, $data );
+			$this->revoked = (int) $result;
+		} elseif ( $this->id ) {
+			$where  = array( 'id' => $this->id ) + ( $this->session->state ?? array( 'email' => $this->saved_email ) );
 			$result = $this->db->update( $this->table, $data, $where );
-			if ( $this->session && 0 === $result ) {
-				$this->errors['form'] = Session::conflict()->get_error_message();
+			if ( 0 === $result ) {
+				$this->errors['form'] = $this->session ? Session::conflict()->get_error_message() : __( 'This client has changed. Refresh the page and try again.', 'aperture' );
 				return false;
 			}
 		} else {
@@ -324,6 +361,7 @@ final class Admin_Form {
 		$this->notices();
 		if ( $this->session ) {
 			Admin_Booking::render( $this->session );
+			$this->invitation?->render();
 			echo '<h2>' . esc_html__( 'Project Details', 'aperture' ) . '</h2>';
 		}
 		$choices = array();

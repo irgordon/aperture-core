@@ -1,6 +1,6 @@
 <?php
 /**
- * Project reference settings.
+ * Project reference and invitation settings.
  *
  * @package Aperture
  */
@@ -41,10 +41,18 @@ final class Settings {
 	}
 
 	/**
+	 * Use the primary site until the studio enables the client subdomain.
+	 */
+	public static function subdomain(): bool {
+		$settings = get_option( self::OPTION );
+		return is_array( $settings ) && 'subdomain' === ( $settings['preferred_link_style'] ?? '' );
+	}
+
+	/**
 	 * Preserve the last prefix when the submitted value is invalid.
 	 *
 	 * @param mixed $input Unslashed option value from the Settings API.
-	 * @return array{reference_prefix:string}
+	 * @return array{reference_prefix:string,preferred_link_style:string}
 	 */
 	public static function sanitize( mixed $input ): array {
 		Admin::require_origin();
@@ -54,7 +62,11 @@ final class Settings {
 			add_settings_error( self::OPTION, 'invalid_prefix', __( 'Use 2–12 letters, numbers or hyphens. Start with a letter or number.', 'aperture' ) );
 			$prefix = self::prefix();
 		}
-		return array( 'reference_prefix' => $prefix );
+		$subdomain = is_array( $input ) && 'subdomain' === ( $input['preferred_link_style'] ?? '' );
+		return array(
+			'reference_prefix'     => $prefix,
+			'preferred_link_style' => $subdomain ? 'subdomain' : 'path',
+		);
 	}
 
 	/**
@@ -82,6 +94,15 @@ final class Settings {
 								printf( esc_html__( 'New projects only. Example: %s', 'aperture' ), esc_html( $prefix . '-' . current_datetime()->format( 'Y' ) . '-0001' ) );
 								?>
 							</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="preferred_link_style"><?php esc_html_e( 'Invitation address', 'aperture' ); ?></label></th>
+						<td>
+							<select id="preferred_link_style" name="aperture_settings[preferred_link_style]">
+								<option value="path"><?php echo esc_html( home_url( '/clients/' ) ); ?></option>
+								<option value="subdomain" <?php selected( self::subdomain() ); ?>><?php echo esc_html( Router::origin( true ) . '/' ); ?></option>
+							</select>
 						</td>
 					</tr>
 				</table>

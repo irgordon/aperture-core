@@ -35,6 +35,27 @@ final class Router {
 	}
 
 	/**
+	 * Build a trusted HTTPS origin from site configuration.
+	 *
+	 * @param bool $subdomain Use the dedicated client host.
+	 */
+	public static function origin( bool $subdomain ): string {
+		$host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$port = wp_parse_url( home_url(), PHP_URL_PORT );
+		$host = $subdomain ? self::client_host( $host ) : $host;
+		return 'https://' . $host . ( $port && 443 !== $port ? ':' . $port : '' );
+	}
+
+	/**
+	 * Scope cookies and links to the same public directory.
+	 *
+	 * @param bool $subdomain Use the dedicated client host.
+	 */
+	public static function session_path( bool $subdomain ): string {
+		return $subdomain ? '/session/' : (string) wp_parse_url( home_url( '/clients/session/' ), PHP_URL_PATH );
+	}
+
+	/**
 	 * Reduce a request to a portal path, or null when it is not a portal request.
 	 *
 	 * @param string $host      Requested host.
@@ -88,39 +109,50 @@ final class Router {
 			return;
 		}
 
-		$path = self::portal_path( $host, $wp->request, $home_host );
+		$origin    = 'https://' . strtolower( $host );
+		$subdomain = self::origin( true ) === $origin;
+		$path      = self::portal_path( $subdomain ? self::client_host( $home_host ) : $home_host, $wp->request, $home_host );
 
 		if ( null === $path ) {
 			// The subdomain must not serve a second copy of the public site.
-			if ( self::client_host( $home_host ) === strtolower( $host ) ) {
+			if ( $subdomain ) {
 				wp_safe_redirect( home_url( user_trailingslashit( '/' . $wp->request ) ), 302, 'Aperture' );
 				exit;
 			}
 			return;
 		}
 
-		self::send_private_headers();
-
-		if ( 'portal.home' === self::route( $path ) ) {
+		$route   = self::route( $path );
+		$session = in_array( $route, array( 'session.view', 'session.action' ), true );
+		self::send_private_headers( $session );
+		if ( ! is_ssl() || ( ! $subdomain && self::origin( false ) !== $origin ) ) {
+			status_header( 404 );
+			exit;
+		}
+		if ( 'portal.home' === $route ) {
 			status_header( 200 );
 			require dirname( __DIR__ ) . '/templates/portal.php';
 			exit;
 		}
 
-		// No sessions exist yet, so every other portal path is not found.
+		if ( $session ) {
+			Access::serve( explode( '/', $path )[1], $subdomain, 'session.action' === $route );
+		}
 		status_header( 404 );
 		exit;
 	}
 
 	/**
 	 * Keep portal responses out of caches and search indexes.
+	 *
+	 * @param bool $form Allow same-origin form submissions.
 	 */
-	private static function send_private_headers(): void {
+	private static function send_private_headers( bool $form ): void {
 		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
 			define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- Shared cache-plugin convention.
 		}
 		header( 'Cache-Control: private, no-store' );
 		header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
-		header( 'Referrer-Policy: no-referrer' );
+		header( $form ? 'Referrer-Policy: same-origin' : 'Referrer-Policy: no-referrer' );
 	}
 }
