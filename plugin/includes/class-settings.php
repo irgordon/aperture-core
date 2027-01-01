@@ -1,0 +1,93 @@
+<?php
+/**
+ * Project reference settings.
+ *
+ * @package Aperture
+ */
+
+declare(strict_types=1);
+
+namespace Aperture;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Manage the site settings through options.php.
+ */
+final class Settings {
+
+	private const OPTION = 'aperture_settings';
+
+	/**
+	 * Register the single Aperture option.
+	 */
+	public static function register(): void {
+		register_setting(
+			self::OPTION,
+			self::OPTION,
+			array(
+				'type'              => 'array',
+				'sanitize_callback' => array( self::class, 'sanitize' ),
+			)
+		);
+	}
+
+	/**
+	 * Return the prefix for new projects.
+	 */
+	public static function prefix(): string {
+		$settings = get_option( self::OPTION );
+		return is_array( $settings ) && is_string( $settings['reference_prefix'] ?? null ) ? $settings['reference_prefix'] : 'STUDIO';
+	}
+
+	/**
+	 * Preserve the last prefix when the submitted value is invalid.
+	 *
+	 * @param mixed $input Unslashed option value from the Settings API.
+	 * @return array{reference_prefix:string}
+	 */
+	public static function sanitize( mixed $input ): array {
+		Admin::require_origin();
+		$value  = is_array( $input ) ? $input['reference_prefix'] ?? null : null;
+		$prefix = is_string( $value ) ? strtoupper( trim( $value ) ) : '';
+		if ( ! preg_match( '/^[A-Z0-9][A-Z0-9-]{1,11}$/D', $prefix ) ) {
+			add_settings_error( self::OPTION, 'invalid_prefix', __( 'Use 2–12 letters, numbers or hyphens. Start with a letter or number.', 'aperture' ) );
+			$prefix = self::prefix();
+		}
+		return array( 'reference_prefix' => $prefix );
+	}
+
+	/**
+	 * Display the reference format without assigning a new reference.
+	 */
+	public static function render(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'This page is unavailable.', 'aperture' ), 403 );
+		}
+		$prefix = self::prefix();
+		?>
+		<div class="wrap">
+			<h1><?php esc_html_e( 'Aperture Settings', 'aperture' ); ?></h1>
+			<?php settings_errors(); ?>
+			<form method="post" action="options.php">
+				<?php settings_fields( self::OPTION ); ?>
+				<table class="form-table" role="presentation">
+					<tr>
+						<th scope="row"><label for="reference_prefix"><?php esc_html_e( 'Project reference prefix', 'aperture' ); ?></label></th>
+						<td>
+							<input class="regular-text" id="reference_prefix" name="aperture_settings[reference_prefix]" value="<?php echo esc_attr( $prefix ); ?>" required minlength="2" maxlength="12" aria-describedby="reference-example">
+							<p class="description" id="reference-example">
+								<?php
+								/* translators: %s: Example project reference. */
+								printf( esc_html__( 'New projects only. Example: %s', 'aperture' ), esc_html( $prefix . '-' . current_datetime()->format( 'Y' ) . '-0001' ) );
+								?>
+							</p>
+						</td>
+					</tr>
+				</table>
+				<?php submit_button(); ?>
+			</form>
+		</div>
+		<?php
+	}
+}

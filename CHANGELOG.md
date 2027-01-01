@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.2] — Unreleased
+
+- Added client and project management in WordPress, shared email warnings and a configurable project reference prefix.
+
 ## [0.0.1] — Unreleased
 
 - Added storage for clients and projects with automatic project references.
