@@ -10,19 +10,6 @@ through [Engineering](ENGINEERING.md#owner-review). Remove completed milestones
 after release and record concise user-facing changes in the [changelog](../CHANGELOG.md).
 Keep integrations optional.
 
-## 0.1.0 — Projects and private session pages
-
-Manage clients and projects from inquiry through manual booking. Support
-agreement and deposit confirmations or explicit booking waivers, an optional
-private cover with a focal point and expiring invitations.
-
-**Done when** the photographer can confirm a booking under the
-[booking rules](INVARIANTS.md), send or replace an invitation through
-`wp_mail()` and copy it once for manual sharing. Both address formats show
-the correct cover and stage. Clients can paste the code without JavaScript.
-Revoked and expired credentials fail for pages and covers. No photograph
-has a public URL.
-
 ## 0.2.0 — Proof uploads and viewer
 
 Upload watermarked proofs one at a time, remove private metadata and present
