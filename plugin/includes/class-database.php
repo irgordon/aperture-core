@@ -12,11 +12,11 @@ namespace Aperture;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Installs the per-site client and session tables.
+ * Installs the per-site client, session and proof tables.
  */
 final class Database {
 
-	private const VERSION = 1;
+	private const VERSION = 2;
 
 	/**
 	 * Determine whether the installed schema supports project writes.
@@ -56,12 +56,13 @@ final class Database {
 		$tables = $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM information_schema.TABLES
-				WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s) AND ENGINE = 'InnoDB'",
+				WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s, %s) AND ENGINE = 'InnoDB'",
 				$wpdb->prefix . 'aperture_clients',
-				$wpdb->prefix . 'aperture_sessions'
+				$wpdb->prefix . 'aperture_sessions',
+				$wpdb->prefix . 'aperture_assets'
 			)
 		);
-		if ( 2 !== (int) $tables ) {
+		if ( count( $schema ) !== (int) $tables ) {
 			return false;
 		}
 
@@ -128,6 +129,25 @@ final class Database {
 				    KEY scheduled_at (scheduled_at)
 				) ENGINE=InnoDB",
 				$wpdb->prefix . 'aperture_sessions'
+			) . $suffix,
+			$wpdb->prepare(
+				"CREATE TABLE %i (
+				    id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				    session_id bigint(20) unsigned NOT NULL,
+				    file_name char(36) NOT NULL,
+				    original_stem varchar(180) NOT NULL,
+				    chapter varchar(100) NOT NULL DEFAULT '',
+				    sort_order int(10) unsigned NOT NULL DEFAULT 0,
+				    width int(10) unsigned NOT NULL,
+				    height int(10) unsigned NOT NULL,
+				    created_at datetime NOT NULL,
+				    updated_at datetime NOT NULL,
+				    PRIMARY KEY  (id),
+				    UNIQUE KEY session_file (session_id,file_name),
+				    KEY session_stem (session_id,original_stem),
+				    KEY session_order (session_id,sort_order,id)
+				) ENGINE=InnoDB",
+				$wpdb->prefix . 'aperture_assets'
 			) . $suffix,
 		);
 	}
