@@ -1,6 +1,6 @@
 <?php
 /**
- * Project reference and invitation settings.
+ * Project reference, invitation and storage settings.
  *
  * @package Aperture
  */
@@ -49,10 +49,10 @@ final class Settings {
 	}
 
 	/**
-	 * Preserve the last prefix when the submitted value is invalid.
+	 * Keep the previous value for invalid settings.
 	 *
 	 * @param mixed $input Unslashed option value from the Settings API.
-	 * @return array{reference_prefix:string,preferred_link_style:string}
+	 * @return array{reference_prefix:string,preferred_link_style:string,storage_root:string}
 	 */
 	public static function sanitize( mixed $input ): array {
 		Admin::require_origin();
@@ -62,9 +62,17 @@ final class Settings {
 			add_settings_error( self::OPTION, 'invalid_prefix', __( 'Use 2–12 letters, numbers or hyphens. Start with a letter or number.', 'aperture' ) );
 			$prefix = self::prefix();
 		}
+		$path = is_array( $input ) ? $input['storage_root'] ?? null : null;
+		$path = is_string( $path ) ? trim( $path ) : Media::configured_root();
+		$root = '' === $path ? '' : Media::root( $path );
+		if ( false === $root || ( '' !== $root && ! wp_is_writable( $root ) ) ) {
+			add_settings_error( self::OPTION, 'invalid_root', __( 'Choose an existing, writable folder outside all public web directories.', 'aperture' ) );
+			$root = Media::configured_root();
+		}
 		$subdomain = is_array( $input ) && 'subdomain' === ( $input['preferred_link_style'] ?? '' );
 		return array(
 			'reference_prefix'     => $prefix,
+			'storage_root'         => $root,
 			'preferred_link_style' => $subdomain ? 'subdomain' : 'path',
 		);
 	}
@@ -103,6 +111,13 @@ final class Settings {
 								<option value="path"><?php echo esc_html( home_url( '/clients/' ) ); ?></option>
 								<option value="subdomain" <?php selected( self::subdomain() ); ?>><?php echo esc_html( Router::origin( true ) . '/' ); ?></option>
 							</select>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="storage_root"><?php esc_html_e( 'Private storage folder', 'aperture' ); ?></label></th>
+						<td>
+							<input class="regular-text" id="storage_root" name="aperture_settings[storage_root]" value="<?php echo esc_attr( Media::configured_root() ); ?>" aria-describedby="storage-help">
+							<p class="description" id="storage-help"><?php esc_html_e( 'Enter the full path to a writable folder outside all public web directories. Changing this path does not move existing covers.', 'aperture' ); ?></p>
 						</td>
 					</tr>
 				</table>

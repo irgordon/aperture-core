@@ -17,6 +17,8 @@ $cases = array(
 	array( 'example.com', 'clients', 'portal.home' ),
 	array( 'clients.example.com', 'session/abc', 'session.view' ),
 	array( 'example.com', 'clients/session/abc', 'session.view' ),
+	array( 'clients.example.com', 'session/abc/cover', 'session.cover' ),
+	array( 'example.com', 'clients/session/abc/cover', 'session.cover' ),
 	array( 'example.com', 'clients/session/abc/media/7', 'session.media' ),
 	array( 'clients.example.com', 'session/abc/action', 'session.action' ),
 	array( 'clients.example.com', 'about', null ),

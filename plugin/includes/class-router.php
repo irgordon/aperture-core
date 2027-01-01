@@ -21,6 +21,7 @@ final class Router {
 	private const ROUTES = array(
 		'portal.home'    => '#^$#',
 		'session.view'   => '#^session/[A-Za-z0-9_-]+$#',
+		'session.cover'  => '#^session/[A-Za-z0-9_-]+/cover$#',
 		'session.media'  => '#^session/[A-Za-z0-9_-]+/media/[1-9][0-9]*$#',
 		'session.action' => '#^session/[A-Za-z0-9_-]+/action$#',
 	);
@@ -135,8 +136,8 @@ final class Router {
 			exit;
 		}
 
-		if ( $session ) {
-			Access::serve( explode( '/', $path )[1], $subdomain, 'session.action' === $route );
+		if ( $session || 'session.cover' === $route ) {
+			Access::serve( explode( '/', $path )[1], $subdomain, $route );
 		}
 		status_header( 404 );
 		exit;
