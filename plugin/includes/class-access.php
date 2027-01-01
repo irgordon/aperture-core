@@ -45,7 +45,9 @@ final class Access {
 		 */
 		$project = $wpdb->get_row(
 			$wpdb->prepare(
-				'SELECT id, slug, title, stage, outcome, scheduled_at, location, cover_file, cover_x, cover_y, access_hash, access_expires_at, access_revoked_at
+				'SELECT id, slug, title, stage, outcome, session_type, scheduled_at, location, cover_file, cover_x, cover_y,
+				agreement_signed_at, agreement_waived_at, deposit_confirmed_at, deposit_waived_at,
+				access_hash, access_expires_at, access_revoked_at
 				FROM %i WHERE slug = %s',
 				$wpdb->prefix . 'aperture_sessions',
 				$slug

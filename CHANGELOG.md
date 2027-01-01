@@ -1,25 +1,9 @@
 # Changelog
 
-## [0.0.5] — Unreleased
+## [0.1.0] — 2026-12-31
 
-- Added private session covers with adjustable framing.
-
-## [0.0.4] — Unreleased
-
-- Added private session invitations by email, with expiring links and access keys.
-
-## [0.0.3] — Unreleased
-
-- Added project stages, booking confirmations, agreement and deposit waivers, and options to decline or cancel a project.
-
-## [0.0.2] — Unreleased
-
-- Added client and project management in WordPress, shared email warnings and a configurable project reference prefix.
-
-## [0.0.1] — Unreleased
-
-- Added storage for clients and projects with automatic project references.
-- Clarified the planned workflow for booking, proof approval and final delivery.
+- Manage clients and projects from inquiry through booking, including agreement and deposit requirements.
+- Invite clients by email to private session pages with booking updates, optional cover photos and expiring access.
 
 ## [0.0.0] — 2026-12-31
 
