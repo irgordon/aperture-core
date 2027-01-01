@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Aperture Core
  * Description:       Client photography sessions, proofing galleries, and delivery coordination.
- * Version:           0.1.0
+ * Version:           0.1.1
  * Requires at least: 7.2
  * Requires PHP:      8.4
  * Author:            Ian Gordon
@@ -21,13 +21,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const FILE    = __FILE__;
 
 require_once __DIR__ . '/includes/class-database.php';
 require_once __DIR__ . '/includes/class-session.php';
 require_once __DIR__ . '/includes/class-invitation.php';
 require_once __DIR__ . '/includes/class-media.php';
+require_once __DIR__ . '/includes/class-asset.php';
 require_once __DIR__ . '/includes/class-access.php';
 require_once __DIR__ . '/includes/class-router.php';
 if ( is_admin() ) {

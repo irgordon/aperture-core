@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.1]
+
+- Added private storage for proof photos on booked projects.
+
 ## [0.1.0] — 2026-12-31
 
 - Manage clients and projects from inquiry through booking, including agreement and deposit requirements.
