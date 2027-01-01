@@ -16,6 +16,153 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Session {
 
+	private const TRANSITIONS = array(
+		'inquiry'         => array( 'proposed', 'declined' ),
+		'proposed'        => array( 'booking_pending', 'declined' ),
+		'booking_pending' => array( 'booked', 'cancelled' ),
+		'booked'          => array( 'cancelled' ),
+	);
+
+	private const REQUIREMENTS = array(
+		'agreement_signed_at'  => 'agreement_waived_at',
+		'deposit_confirmed_at' => 'deposit_waived_at',
+	);
+
+	/**
+	 * Saved lifecycle fields used for display and optimistic updates.
+	 *
+	 * @var array<string,string|null>
+	 */
+	public readonly array $state;
+
+	/**
+	 * Check credential state only when ending a project.
+	 *
+	 * @var array<string,string|null>
+	 */
+	private readonly array $access;
+
+	/**
+	 * Use the same snapshot for the checklist and the write condition.
+	 *
+	 * @param int                       $id     Project ID.
+	 * @param array<string,string|null> $record Project row from the database.
+	 */
+	public function __construct( public readonly int $id, array $record ) {
+		$state = array(
+			'stage'        => $record['stage'],
+			'outcome'      => $record['outcome'],
+			'scheduled_at' => $record['scheduled_at'],
+		);
+		foreach ( self::REQUIREMENTS as $confirmation => $waiver ) {
+			$state[ $confirmation ] = $record[ $confirmation ];
+			$state[ $waiver ]       = $record[ $waiver ];
+		}
+		$this->state  = $state;
+		$this->access = array(
+			'access_hash'       => $record['access_hash'],
+			'access_revoked_at' => $record['access_revoked_at'],
+		);
+	}
+
+	/**
+	 * A booking needs a date and exactly one decision per requirement.
+	 */
+	public function ready(): bool {
+		if ( ! isset( $this->state['scheduled_at'] ) ) {
+			return false;
+		}
+		foreach ( self::REQUIREMENTS as $confirmation => $waiver ) {
+			if ( isset( $this->state[ $confirmation ] ) === isset( $this->state[ $waiver ] ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * A real confirmation may replace a waiver, including after booking.
+	 *
+	 * @return string[]
+	 */
+	public function actions(): array {
+		$stage = $this->state['stage'];
+		if ( null !== $this->state['outcome'] || ! isset( self::TRANSITIONS[ $stage ] ) ) {
+			return array();
+		}
+
+		$actions = self::TRANSITIONS[ $stage ];
+		if ( ! in_array( $stage, array( 'booking_pending', 'booked' ), true ) ) {
+			return $actions;
+		}
+		foreach ( self::REQUIREMENTS as $confirmation => $waiver ) {
+			if ( isset( $this->state[ $confirmation ] ) ) {
+				continue;
+			}
+			$actions[] = $confirmation;
+			if ( 'booking_pending' === $stage && ! isset( $this->state[ $waiver ] ) ) {
+				$actions[] = $waiver;
+			}
+		}
+		return $actions;
+	}
+
+	/**
+	 * Outcomes keep the current stage and stop all further progression.
+	 *
+	 * @param string $action Requested decision.
+	 */
+	public static function terminal( string $action ): bool {
+		return in_array( $action, array( 'declined', 'cancelled' ), true );
+	}
+
+	/**
+	 * Apply one permitted decision without overwriting a competing update.
+	 *
+	 * @param string $action Requested transition or booking decision.
+	 */
+	public function transition( string $action ): true|\WP_Error {
+		global $wpdb;
+
+		if ( ! $wpdb instanceof \wpdb || ! in_array( $action, $this->actions(), true ) ) {
+			return self::conflict();
+		}
+		if ( 'booked' === $action && ! $this->ready() ) {
+			return new \WP_Error( 'aperture_booking_incomplete', __( 'Complete the booking checklist first.', 'aperture' ) );
+		}
+
+		$now     = gmdate( 'Y-m-d H:i:s' );
+		$where   = array( 'id' => $this->id ) + $this->state;
+		$changes = array( 'updated_at' => $now );
+		if ( self::terminal( $action ) ) {
+			$changes['outcome'] = $action;
+			$where             += $this->access;
+			if ( null !== $this->access['access_hash'] && null === $this->access['access_revoked_at'] ) {
+				$changes['access_revoked_at'] = $now;
+			}
+		} elseif ( isset( self::TRANSITIONS[ $action ] ) ) {
+			$changes['stage'] = $action;
+		} else {
+			$changes[ $action ] = $now;
+			if ( isset( self::REQUIREMENTS[ $action ] ) ) {
+				$changes[ self::REQUIREMENTS[ $action ] ] = null;
+			}
+		}
+
+		$updated = $wpdb->update( $wpdb->prefix . 'aperture_sessions', $changes, $where );
+		if ( false === $updated ) {
+			return new \WP_Error( 'aperture_update_failed', __( 'Changes could not be saved.', 'aperture' ) );
+		}
+		return 1 === $updated ? true : self::conflict();
+	}
+
+	/**
+	 * A stale form must never retry against a newer decision automatically.
+	 */
+	public static function conflict(): \WP_Error {
+		return new \WP_Error( 'aperture_conflict', __( 'This project has changed or the form has expired. Refresh the project and try again.', 'aperture' ) );
+	}
+
 	/**
 	 * Create an inquiry for an existing client and assign its permanent reference.
 	 *
