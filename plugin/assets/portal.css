@@ -44,3 +44,28 @@ body.ap-portal {
 	color: var(--ap-muted);
 	line-height: 1.6;
 }
+
+#ap-access label {
+	display: block;
+	margin: 1.5rem 0 0.4rem;
+	text-align: left;
+}
+
+#ap-access input,
+#ap-access button {
+	width: 100%;
+	padding: 0.85rem;
+	font: inherit;
+	background: transparent;
+	color: var(--ap-ink);
+	border: 1px solid var(--ap-muted);
+	border-radius: 0.25rem;
+}
+
+#ap-access button {
+	margin-top: 1rem;
+	background: var(--ap-ink);
+	color: var(--ap-bg);
+	border-color: var(--ap-ink);
+	cursor: pointer;
+}

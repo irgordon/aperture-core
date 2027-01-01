@@ -101,6 +101,9 @@ final class Admin {
 		self::require_origin();
 		if ( $this->form->save() ) {
 			$url = 'aperture' === $this->page && $id ? Admin_Booking::url( $id ) : admin_url( 'admin.php?page=' . $this->page );
+			if ( $this->form->revoked ) {
+				$url = add_query_arg( 'revoked', $this->form->revoked, $url );
+			}
 			wp_safe_redirect( $url . '&notice=saved' );
 			exit;
 		}

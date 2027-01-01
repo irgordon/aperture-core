@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.0.4] — Unreleased
+
+- Added private session invitations by email, with expiring links and access keys.
+
 ## [0.0.3] — Unreleased
 
 - Added project stages, booking confirmations, agreement and deposit waivers, and options to decline or cancel a project.
